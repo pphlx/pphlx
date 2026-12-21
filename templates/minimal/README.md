@@ -15,19 +15,20 @@ Inside of your PPHLX project, you'll see the following folders and files:
 │   │   └── pphlx.svg
 │   ├── favicon.ico
 │   └── favicon.svg
-├── layouts/
-│   └── Layout.pphx
 ├── src/
+│   ├── components/
+│   │   └── Head.pphx
+│   ├── layouts/
+│   │   └── Layout.pphx
 │   └── index.pphx
 ├── package.json
-├── pphlx.config.json
-├── pphlx.json
+├── pphlx.config.mjs
 └── README.md
 ```
 
 PPHLX acts as a strict 1:1 Static Site Generator (SSG) mirroring compiler. Any `.pphx` file inside the `src` directory will be directly compiled to the `dist` directory.
 - `src/index.pphx` compiles to `dist/index.html`
-- `src/layouts/` and `src/assets/` contain your layout wrappers and static internal assets.
+- `src/layouts/` and `src/components/` contain your layout wrappers and reusable components.
 
 Static assets that do not need compilation (like your favicon) can be placed in the `public/` directory.
 

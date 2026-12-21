@@ -1,4 +1,4 @@
-@import Layout from '../layouts/Layout.pphx'
+@import Layout from './layouts/Layout.pphx'
 
 <Layout title="Welcome to PPHLX">
     <div class="container">

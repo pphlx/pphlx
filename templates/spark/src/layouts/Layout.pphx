@@ -16,7 +16,7 @@
     
     <!-- Open Graph / Facebook -->
     <meta property="og:type" content="website">
-    <meta property="og:url" content="https://pmc.jackiecrafts.com/">
+    <meta property="og:url" content="https://pphlx.org/">
     <meta property="og:title" content="{{title}}">
     <meta property="og:description" content="Spark - The PPHLX Monolith Template. Build and deploy blazing fast monolithic applications with PHP.">
     <meta property="og:image" content="/social.png">
