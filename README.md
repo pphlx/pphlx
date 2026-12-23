@@ -106,12 +106,37 @@ PPHLX is a multi-target application engine. By default, it compiles `.pphx` file
 
 ## Desktop Native App Engine
 
-When targeting `"desktop"`, PPHLX injects the `pphlx.desktop` API directly into your Javascript runtime, allowing your web layout files (React, Svelte, Vue, or raw HTML) to interface with the operating system:
+When targeting `"desktop"`, PPHLX emits a native WebView executable (pure-Go `go-webview2` on Windows with **Per-Monitor DPI Awareness v2**, `-H=windowsgui`, writable cache `DataPath`, and pure-Go `.syso` PE `.rsrc` icon embedding; `webview_go` on macOS/Linux). Configure it in `pphlx.config.mjs`:
+
+```javascript
+export default defineConfig({
+  srcDir: 'src',
+  outDir: 'dist',
+  generator: true, // set false to omit HTML comment & <meta name="generator">
+  output: {
+    target: 'desktop',
+    desktop: {
+      title: 'My App',
+      width: 1280,
+      height: 800,
+      appName: 'myapp',
+      icon: 'public/favicon.png', // .ico or .png (auto-converted to 16/32/48/256px)
+      runtime: 'static'           // 'static' (.html, default) | 'php' (.php via php-cgi)
+    }
+  }
+});
+```
+
+If `output.desktop.icon` is omitted, Windows builds automatically fall back to `public/favicon.ico`, `public/favicon.png`, `dist/favicon.ico`, or `dist/favicon.png`.
+
+PPHLX also injects the `pphlx.desktop` API directly into your JavaScript runtime:
 
 ### 1. Core Native Drivers
 *   `pphlx.desktop.openFileDialog()`: Opens the native OS file picker and returns the selected filepath.
 *   `pphlx.desktop.saveFileDialog()`: Opens the native OS save file dialog.
 *   `pphlx.desktop.showNotification(title, message)`: Triggers a native system alert/toast notification.
+*   `pphlx.desktop.window.minimize()`: Minimizes the desktop window (Windows).
+*   `pphlx.desktop.window.maximize()`: Toggles maximize / restore (Windows).
 *   `pphlx.desktop.window.close()`: Gracefully terminates the desktop app process.
 
 ### 2. Custom Go Bridge Extensions

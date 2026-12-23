@@ -27,13 +27,24 @@ import (
 )
 
 // Single source of truth for PPHLX compiler version
-const Version = "1.1.9"
+const Version = "2.0.0"
+
+// DesktopConfig holds optional native desktop WebView settings
+type DesktopConfig struct {
+	Title   string `json:"title"`
+	Width   int    `json:"width"`
+	Height  int    `json:"height"`
+	AppName string `json:"appName"`
+	Icon    string `json:"icon"`    // Optional path to .ico or .png file (falls back to public/favicon.ico or .png)
+	Runtime string `json:"runtime"` // "static" (default -> .html) | "php" (dynamic -> .php)
+}
 
 // OutputConfig holds compilation output options
 type OutputConfig struct {
-	Target string `json:"target"`
-	Goos   string `json:"goos"`
-	Goarch string `json:"goarch"`
+	Target  string        `json:"target"`
+	Goos    string        `json:"goos"`
+	Goarch  string        `json:"goarch"`
+	Desktop DesktopConfig `json:"desktop"`
 }
 
 type ConfigProfile struct {
@@ -52,6 +63,7 @@ type Config struct {
 	Site         string                   `json:"site"`
 	Base         string                   `json:"base"`
 	Sitemap      bool                     `json:"sitemap"`
+	Generator    *bool                    `json:"generator"` // defaults to true; set false to disable generator meta & comment
 	Default      string                   `json:"default"`
 	Output       OutputConfig             `json:"output"`
 	Environments map[string]ConfigProfile `json:"environments"`
@@ -715,14 +727,18 @@ window.pphlx.desktop = {
 		}
 
 		if strings.HasSuffix(info.Name(), ".pphx") {
+			isDesktopPhp := targetLower == "desktop" && strings.EqualFold(strings.TrimSpace(config.Output.Desktop.Runtime), "php")
+			emitsStaticHTML := targetLower == "ssg" || targetLower == "android" || targetLower == "ios" || (targetLower == "desktop" && !isDesktopPhp)
 			ext := ".php"
-			switch targetLower {
-			case "ssg", "android", "ios":
+			if emitsStaticHTML {
 				ext = ".html"
-			case "blade":
-				ext = ".blade.php"
-			case "twig":
-				ext = ".html.twig"
+			} else {
+				switch targetLower {
+				case "blade":
+					ext = ".blade.php"
+				case "twig":
+					ext = ".html.twig"
+				}
 			}
 			phpOutPath := strings.TrimSuffix(outPath, ".pphx") + ext
 
@@ -854,8 +870,8 @@ window.pphlx.desktop = {
 			}
 
 			pageBytes := []byte(strings.TrimLeft(compiledPage, " \t\r\n"))
-			if targetLower == "ssg" || targetLower == "android" || targetLower == "ios" {
-				// Evaluate PHP to static HTML
+			if emitsStaticHTML && strings.Contains(string(pageBytes), "<?php") {
+				// Evaluate PHP to static HTML only when dynamic PHP blocks are actually present
 				tempFile := phpOutPath + ".tmp.php"
 				err = os.WriteFile(tempFile, pageBytes, 0644)
 				if err == nil {
@@ -865,9 +881,14 @@ window.pphlx.desktop = {
 					if cmdErr == nil {
 						pageBytes = outBytes
 					} else {
-						fmt.Printf("[Warning] Failed to run PHP compiler for SSG on %s: %v. Outputting raw template.\n", phpOutPath, cmdErr)
+						fmt.Printf("[Warning] Failed to run PHP compiler for static output on %s: %v. Outputting raw template.\n", phpOutPath, cmdErr)
 					}
 				}
+			}
+
+			// Inject PPHLX framework signature (invisible HTML comment + standard generator meta tag)
+			if (config.Generator == nil || *config.Generator) && targetLower != "blade" && targetLower != "twig" {
+				pageBytes = []byte(injectFrameworkSignature(string(pageBytes), Version))
 			}
 
 			os.MkdirAll(filepath.Dir(phpOutPath), 0755)
@@ -1131,133 +1152,409 @@ self.addEventListener('fetch', (event) => {
 
 	if targetLower == "standalone" && activeMode == "build" {
 		fmt.Println("Compiling Standalone Go Binary...")
-		standaloneFile := filepath.Join(projectDir, "standalone_main.go")
 
 		goos := config.Output.Goos
 		if goos == "" {
 			goos = runtime.GOOS
 		}
-		binaryName := "app"
-		if goos == "windows" {
-			binaryName = "app.exe"
+		goarch := config.Output.Goarch
+		if goarch == "" {
+			goarch = runtime.GOARCH
 		}
-		binaryPath := filepath.Join(outDir, binaryName)
+		baseName := sanitizeBinaryName(config.Output.Desktop.AppName)
+		binaryName := baseName
+		if goos == "windows" {
+			binaryName = baseName + ".exe"
+		}
+		binaryPath, _ := filepath.Abs(filepath.Join(outDir, binaryName))
 
-		standaloneSource := fmt.Sprintf(`package main
+		stageDir, stageErr := os.MkdirTemp("", "pphlx-standalone-*")
+		if stageErr != nil {
+			fmt.Printf("[Error] Failed to create standalone staging directory: %v\n", stageErr)
+		} else {
+			defer os.RemoveAll(stageDir)
+			assetsDir := filepath.Join(stageDir, "assets")
+			if copyErr := copyDirFiles(outDir, assetsDir); copyErr != nil {
+				fmt.Printf("[Error] Failed to stage assets: %v\n", copyErr)
+			} else {
+				_ = os.WriteFile(filepath.Join(stageDir, "go.mod"), []byte("module pphlx_standalone_app\n\ngo 1.25.6\n"), 0644)
+				standaloneSource := `package main
 
 import (
 	"embed"
 	"fmt"
 	"io/fs"
 	"net/http"
+	"net/http/cgi"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
-//go:embed %s/*
+//go:embed all:assets
 var embedFS embed.FS
 
+func findPhpCgiBin() string {
+	if p, err := exec.LookPath("php-cgi"); err == nil {
+		return p
+	}
+	for _, fallback := range []string{
+		` + "`C:\\php\\php-cgi.exe`" + `,
+		` + "`C:\\tools\\php\\php-cgi.exe`" + `,
+		` + "`C:\\xampp\\php\\php-cgi.exe`" + `,
+		` + "`C:\\wamp64\\bin\\php\\php-cgi.exe`" + `,
+	} {
+		if _, err := os.Stat(fallback); err == nil {
+			return fallback
+		}
+	}
+	return ""
+}
+
+func extractEmbeddedAssets(subFS fs.FS, dst string) error {
+	return fs.WalkDir(subFS, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, filepath.FromSlash(p))
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		data, err := fs.ReadFile(subFS, p)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o644)
+	})
+}
+
 func main() {
-	subFS, err := fs.Sub(embedFS, "%s")
+	subFS, err := fs.Sub(embedFS, "assets")
 	if err != nil {
-		fmt.Printf("Error accessing embedded folder: %%v\n", err)
+		fmt.Printf("Error accessing embedded folder: %v\n", err)
 		os.Exit(1)
 	}
+
+	docRoot, _ := os.MkdirTemp("", "pphlx-standalone-docroot-*")
+	if docRoot != "" {
+		defer os.RemoveAll(docRoot)
+		_ = extractEmbeddedAssets(subFS, docRoot)
+	}
+
+	phpCgi := findPhpCgiBin()
+	fileServer := http.FileServer(http.FS(subFS))
 
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"
 	}
 
-	fmt.Printf("PPHLX Standalone Go server starting on http://localhost:%%s\n", port)
-	fileServer := http.FileServer(http.FS(subFS))
+	fmt.Printf("PPHLX Standalone server starting on http://localhost:%s\n", port)
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reqPath := r.URL.Path
 		if reqPath == "/" {
-			reqPath = "/index.php"
+			if _, err := fs.Stat(subFS, "index.html"); err == nil {
+				reqPath = "/index.html"
+			} else if _, err := fs.Stat(subFS, "index.php"); err == nil {
+				reqPath = "/index.php"
+			}
 		}
 
 		if strings.HasSuffix(reqPath, ".php") {
 			cleanPath := strings.TrimPrefix(reqPath, "/")
-			data, readErr := fs.ReadFile(subFS, cleanPath)
-			if readErr == nil {
-				tmpFile, tmpErr := os.CreateTemp("", "pphlx-standalone-*.php")
-				if tmpErr == nil {
-					tmpPath := tmpFile.Name()
-					_, _ = tmpFile.Write(data)
-					_ = tmpFile.Close()
-					defer os.Remove(tmpPath)
-
-					cmd := exec.Command("php", tmpPath)
-					out, execErr := cmd.Output()
-					if execErr == nil {
-						w.Header().Set("Content-Type", "text/html; charset=utf-8")
-						_, _ = w.Write(out)
-						return
-					}
+			if _, readErr := fs.Stat(subFS, cleanPath); readErr != nil {
+				http.NotFound(w, r)
+				return
+			}
+			scriptFile := filepath.Join(docRoot, filepath.FromSlash(cleanPath))
+			if phpCgi != "" && docRoot != "" {
+				cgiHandler := &cgi.Handler{
+					Path: phpCgi,
+					Dir:  filepath.Dir(scriptFile),
+					Env: []string{
+						"SCRIPT_FILENAME=" + scriptFile,
+						"DOCUMENT_ROOT=" + docRoot,
+						"REDIRECT_STATUS=200",
+					},
 				}
+				cgiHandler.ServeHTTP(w, r)
+				return
+			}
+			cmd := exec.Command("php", scriptFile)
+			out, execErr := cmd.CombinedOutput()
+			if execErr != nil {
+				http.Error(w, "PHP runtime error (install php-cgi or php): "+execErr.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write(out)
+			return
+		}
+
+		if reqPath == "/index.html" {
+			data, err := fs.ReadFile(subFS, "index.html")
+			if err == nil {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				_, _ = w.Write(data)
+				return
 			}
 		}
 
 		fileServer.ServeHTTP(w, r)
 	})
 
-	err = http.ListenAndServe(":"+port, handler)
-	if err != nil {
-		fmt.Printf("Server error: %%v\n", err)
+	if err := http.ListenAndServe(":"+port, handler); err != nil {
+		fmt.Printf("Server error: %v\n", err)
 	}
 }
-`, config.OutDir, config.OutDir)
+`
+				_ = os.WriteFile(filepath.Join(stageDir, "main.go"), []byte(standaloneSource), 0644)
+				goStart := time.Now()
+				cmd := exec.Command("go", "build", "-ldflags", "-s -w", "-o", binaryPath, ".")
+				cmd.Dir = stageDir
+				cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch)
 
-		err = os.WriteFile(standaloneFile, []byte(standaloneSource), 0644)
-		if err == nil {
-			goStart := time.Now()
-			cmd := exec.Command("go", "build", "-o", binaryPath, standaloneFile)
-			cmd.Dir = projectDir
-
-			// Inject GOOS and GOARCH environment variables if configured
-			if config.Output.Goos != "" || config.Output.Goarch != "" {
-				cmd.Env = os.Environ()
-				if config.Output.Goos != "" {
-					cmd.Env = append(cmd.Env, "GOOS="+config.Output.Goos)
-				}
-				if config.Output.Goarch != "" {
-					cmd.Env = append(cmd.Env, "GOARCH="+config.Output.Goarch)
+				output, cmdErr := cmd.CombinedOutput()
+				goElapsed := time.Since(goStart).Round(time.Millisecond)
+				if cmdErr != nil {
+					fmt.Printf("[Error] Failed to compile Standalone Go Binary: %v\nOutput: %s\n", cmdErr, string(output))
+				} else {
+					fmt.Printf("✓ Standalone Go Binary compiled successfully in %v: %s (Target OS: %s, Arch: %s)\n", goElapsed, binaryPath, goos, goarch)
 				}
 			}
-
-			output, cmdErr := cmd.CombinedOutput()
-			os.Remove(standaloneFile)
-			goElapsed := time.Since(goStart).Round(time.Millisecond)
-			if cmdErr != nil {
-				fmt.Printf("[Error] Failed to compile Standalone Go Binary: %v\nOutput: %s\n", cmdErr, string(output))
-			} else {
-				fmt.Printf("✓ Standalone Go Binary compiled successfully in %v: %s (Target OS: %s, Arch: %s)\n", goElapsed, binaryPath, goos, config.Output.Goarch)
-			}
-		} else {
-			fmt.Printf("[Error] Failed to write standalone build file: %v\n", err)
 		}
 	}
 
 	if targetLower == "desktop" && activeMode == "build" {
 		fmt.Println("Compiling Desktop Native Application...")
-		desktopFile := filepath.Join(projectDir, "desktop_main.go")
 
 		goos := config.Output.Goos
 		if goos == "" {
 			goos = runtime.GOOS
 		}
-		binaryName := "app"
-		if goos == "windows" {
-			binaryName = "app.exe"
+		goarch := config.Output.Goarch
+		if goarch == "" {
+			goarch = runtime.GOARCH
 		}
-		binaryPath := filepath.Join(outDir, binaryName)
-
-		var desktopSource string
+		appTitle := strings.TrimSpace(config.Output.Desktop.Title)
+		if appTitle == "" {
+			appTitle = "PPHLX Desktop Application"
+		}
+		winWidth := config.Output.Desktop.Width
+		if winWidth <= 0 {
+			winWidth = 1280
+		}
+		winHeight := config.Output.Desktop.Height
+		if winHeight <= 0 {
+			winHeight = 800
+		}
+		baseName := sanitizeBinaryName(config.Output.Desktop.AppName)
+		binaryName := baseName
 		if goos == "windows" {
-			desktopSource = fmt.Sprintf(`package main
+			binaryName = baseName + ".exe"
+		}
+		binaryPath, _ := filepath.Abs(filepath.Join(outDir, binaryName))
+		desktopPhpMode := strings.EqualFold(strings.TrimSpace(config.Output.Desktop.Runtime), "php")
+
+		stageDir, stageErr := os.MkdirTemp("", "pphlx-desktop-*")
+		if stageErr != nil {
+			fmt.Printf("[Error] Failed to create desktop staging directory: %v\n", stageErr)
+		} else {
+			defer os.RemoveAll(stageDir)
+			assetsDir := filepath.Join(stageDir, "assets")
+			if copyErr := copyDirFiles(outDir, assetsDir); copyErr != nil {
+				fmt.Printf("[Error] Failed to stage desktop assets: %v\n", copyErr)
+			} else {
+				// Copy custom bridge files from src/desktop/ if present
+				desktopSrcDir := filepath.Join(projectDir, config.SrcDir, "desktop")
+				if _, err := os.Stat(desktopSrcDir); err == nil {
+					if files, err := os.ReadDir(desktopSrcDir); err == nil {
+						for _, file := range files {
+							if strings.HasSuffix(file.Name(), ".go") {
+								if input, err := os.ReadFile(filepath.Join(desktopSrcDir, file.Name())); err == nil {
+									_ = os.WriteFile(filepath.Join(stageDir, "bridge_"+file.Name()), input, 0644)
+								}
+							}
+						}
+					}
+				}
+
+				// Resolve optional desktop icon and embed it directly into the Windows PE .rsrc section via pure-Go COFF .syso
+				// Order: output.desktop.icon -> public/favicon.ico -> public/favicon.png -> dist/favicon.ico -> dist/favicon.png
+				hasEmbeddedIcon := false
+				if goos == "windows" {
+					var iconCandidates []string
+					rawIcon := strings.TrimSpace(config.Output.Desktop.Icon)
+					if rawIcon != "" {
+						if filepath.IsAbs(rawIcon) {
+							iconCandidates = append(iconCandidates, rawIcon)
+						} else {
+							iconCandidates = append(iconCandidates, filepath.Join(projectDir, rawIcon))
+						}
+					}
+					iconCandidates = append(iconCandidates,
+						filepath.Join(projectDir, "public", "favicon.ico"),
+						filepath.Join(projectDir, "public", "favicon.png"),
+						filepath.Join(outDir, "favicon.ico"),
+						filepath.Join(outDir, "favicon.png"),
+					)
+					for _, cand := range iconCandidates {
+						if _, statErr := os.Stat(cand); statErr != nil {
+							continue
+						}
+						sysoBytes, sysoErr := generateWindowsIconSyso(cand, goarch)
+						if sysoErr != nil {
+							fmt.Printf("[Warning] Skipping icon %s: %v\n", cand, sysoErr)
+							// If user explicitly set desktop.icon, do not silently swallow the format error by falling back
+							if rawIcon != "" && filepath.Clean(cand) == filepath.Clean(iconCandidates[0]) {
+								break
+							}
+							continue
+						}
+						sysoPath := filepath.Join(stageDir, fmt.Sprintf("rsrc_windows_%s.syso", goarch))
+						if writeErr := os.WriteFile(sysoPath, sysoBytes, 0o644); writeErr == nil {
+							hasEmbeddedIcon = true
+							fmt.Printf("Embedded Windows PE icon resource from: %s\n", cand)
+						}
+						break
+					}
+				}
+
+				// Shared universal handler helper embedded in desktop binary (full php-cgi via net/http/cgi in PHP mode)
+				routerCode := fmt.Sprintf(`func findPhpCgiBin() string {
+	if p, err := exec.LookPath("php-cgi"); err == nil {
+		return p
+	}
+	for _, fallback := range []string{
+		` + "`C:\\php\\php-cgi.exe`" + `,
+		` + "`C:\\tools\\php\\php-cgi.exe`" + `,
+		` + "`C:\\xampp\\php\\php-cgi.exe`" + `,
+		` + "`C:\\wamp64\\bin\\php\\php-cgi.exe`" + `,
+	} {
+		if _, err := os.Stat(fallback); err == nil {
+			return fallback
+		}
+	}
+	return ""
+}
+
+func extractEmbeddedAssets(subFS fs.FS, dst string) error {
+	return fs.WalkDir(subFS, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, filepath.FromSlash(p))
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		data, err := fs.ReadFile(subFS, p)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o644)
+	})
+}
+
+func buildHandler(subFS fs.FS, docRoot string) http.Handler {
+	fileServer := http.FileServer(http.FS(subFS))
+	phpMode := %v
+	phpCgi := ""
+	if phpMode {
+		phpCgi = findPhpCgiBin()
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqPath := r.URL.Path
+		if reqPath == "/" {
+			if _, err := fs.Stat(subFS, "index.html"); err == nil {
+				reqPath = "/index.html"
+			} else if _, err := fs.Stat(subFS, "index.php"); err == nil {
+				reqPath = "/index.php"
+			}
+		}
+
+		if strings.HasSuffix(reqPath, ".php") {
+			if !phpMode {
+				http.Error(w, "PHP runtime is disabled for this desktop app. Set output.desktop.runtime to 'php' in pphlx.config.mjs.", http.StatusNotImplemented)
+				return
+			}
+			cleanPath := strings.TrimPrefix(reqPath, "/")
+			if _, readErr := fs.Stat(subFS, cleanPath); readErr != nil {
+				http.NotFound(w, r)
+				return
+			}
+			scriptFile := filepath.Join(docRoot, filepath.FromSlash(cleanPath))
+			if phpCgi != "" && docRoot != "" {
+				cgiHandler := &cgi.Handler{
+					Path: phpCgi,
+					Dir:  filepath.Dir(scriptFile),
+					Env: []string{
+						"SCRIPT_FILENAME=" + scriptFile,
+						"DOCUMENT_ROOT=" + docRoot,
+						"REDIRECT_STATUS=200",
+					},
+				}
+				cgiHandler.ServeHTTP(w, r)
+				return
+			}
+			cmd := exec.Command("php", scriptFile)
+			out, execErr := cmd.CombinedOutput()
+			if execErr != nil {
+				http.Error(w, "PHP runtime is required for dynamic desktop mode (install php-cgi or php): "+execErr.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write(out)
+			return
+		}
+
+		if reqPath == "/index.html" {
+			data, err := fs.ReadFile(subFS, "index.html")
+			if err == nil {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				_, _ = w.Write(data)
+				return
+			}
+		}
+
+		fileServer.ServeHTTP(w, r)
+	})
+}
+`, desktopPhpMode)
+
+				var desktopSource string
+				var stageGoMod string
+				var stageGoSum string
+
+				if goos == "windows" {
+					stageGoMod = `module pphlx_desktop_app
+
+go 1.25.6
+
+require (
+	github.com/jchv/go-webview2 v0.0.0-20260205173254-56598839c808
+	github.com/jchv/go-winloader v0.0.0-20250406163304-c1995be93bd1 // indirect
+	golang.org/x/sys v0.47.0 // indirect
+)
+`
+					stageGoSum = `github.com/jchv/go-webview2 v0.0.0-20260205173254-56598839c808 h1:ftnsTqIUH57XQEF+PnXX9++nlHCzdkuB5zbWyMMruZo=
+github.com/jchv/go-webview2 v0.0.0-20260205173254-56598839c808/go.mod h1:rWifBlzkgrvd7zUqlfq91sWt3473OikgnglnIILx/Jo=
+github.com/jchv/go-winloader v0.0.0-20250406163304-c1995be93bd1 h1:njuLRcjAuMKr7kI3D85AXWkw6/+v9PwtV6M6o11sWHQ=
+github.com/jchv/go-winloader v0.0.0-20250406163304-c1995be93bd1/go.mod h1:alcuEEnZsY1WQsagKhZDsoPCRoOijYqhZvPwLG0kzVs=
+golang.org/x/sys v0.0.0-20200810151505-1b9f1253b3ed/go.mod h1:h1NjWce9XRLGQEsW7wpKNCjG9DtNlClVuFLEZdDNbEs=
+golang.org/x/sys v0.0.0-20210218145245-beda7e5e158e/go.mod h1:h1NjWce9XRLGQEsW7wpKNCjG9DtNlClVuFLEZdDNbEs=
+golang.org/x/sys v0.0.0-20220715151400-c0bba94af5f8/go.mod h1:oPkhp1MJrh7nUepCBck5+mAzfO9JrbApNNgaTdGDITg=
+golang.org/x/sys v0.47.0 h1:o7XGOvZQCADBQQ4Y7VNq2dRWQR7JmOUW8Kxx4ZsNgWs=
+golang.org/x/sys v0.47.0/go.mod h1:4GL1E5IUh+htKOUEOaiffhrAeqysfVGipDYzABqnCmw=
+`
+					desktopSource = fmt.Sprintf(`package main
 
 import (
 	"embed"
@@ -1265,13 +1562,16 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/http/cgi"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"github.com/jchv/go-webview2"
 )
 
-//go:embed %s/*
+//go:embed all:assets
 var embedFS embed.FS
 
 type DesktopWindow interface {
@@ -1284,7 +1584,69 @@ func RegisterExtension(reg func(DesktopWindow)) {
 	extensionRegistrators = append(extensionRegistrators, reg)
 }
 
+// enablePerMonitorDPI switches the Windows process to Per-Monitor DPI Awareness v2
+// before any window, WebView2 surface, or native file dialog is created.
+func enablePerMonitorDPI() {
+	user32 := syscall.NewLazyDLL("user32.dll")
+	if proc := user32.NewProc("SetProcessDpiAwarenessContext"); proc.Find() == nil {
+		// DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 == (HANDLE)-4
+		if r1, _, _ := proc.Call(^uintptr(3)); r1 != 0 {
+			return
+		}
+	}
+	shcore := syscall.NewLazyDLL("shcore.dll")
+	if proc := shcore.NewProc("SetProcessDpiAwareness"); proc.Find() == nil {
+		// PROCESS_PER_MONITOR_DPI_AWARE == 2
+		if r1, _, _ := proc.Call(2); r1 == 0 {
+			return
+		}
+	}
+	if proc := user32.NewProc("SetProcessDPIAware"); proc.Find() == nil {
+		_, _, _ = proc.Call()
+	}
+}
+
+// setWindowIconFromResource applies the compiled PE RT_GROUP_ICON (#1) to the window title bar & taskbar.
+func setWindowIconFromResource(hwnd uintptr) {
+	if hwnd == 0 {
+		return
+	}
+	kernel32 := syscall.NewLazyDLL("kernel32.dll")
+	user32 := syscall.NewLazyDLL("user32.dll")
+	hInst, _, _ := kernel32.NewProc("GetModuleHandleW").Call(0)
+	if hInst == 0 {
+		return
+	}
+	loadImage := user32.NewProc("LoadImageW")
+	sendMessage := user32.NewProc("SendMessageW")
+	getSystemMetrics := user32.NewProc("GetSystemMetrics")
+	const (
+		imageIcon  = 1
+		wmSetIcon  = 0x0080
+		iconSmall  = 0
+		iconBig    = 1
+		smCxIcon   = 11
+		smCyIcon   = 12
+		smCxSmIcon = 49
+		smCySmIcon = 50
+	)
+	smW, _, _ := getSystemMetrics.Call(smCxSmIcon)
+	smH, _, _ := getSystemMetrics.Call(smCySmIcon)
+	bgW, _, _ := getSystemMetrics.Call(smCxIcon)
+	bgH, _, _ := getSystemMetrics.Call(smCyIcon)
+	// MAKEINTRESOURCEW(1) == uintptr(1)
+	if hSmall, _, _ := loadImage.Call(hInst, 1, imageIcon, smW, smH, 0); hSmall != 0 {
+		sendMessage.Call(hwnd, wmSetIcon, iconSmall, hSmall)
+	}
+	if hBig, _, _ := loadImage.Call(hInst, 1, imageIcon, bgW, bgH, 0); hBig != 0 {
+		sendMessage.Call(hwnd, wmSetIcon, iconBig, hBig)
+	}
+}
+
+%s
 func main() {
+	enablePerMonitorDPI()
+
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		fmt.Printf("Error starting server: %%v\n", err)
@@ -1293,19 +1655,37 @@ func main() {
 	defer listener.Close()
 	port := listener.Addr().(*net.TCPAddr).Port
 
-	subFS, err := fs.Sub(embedFS, "%s")
+	subFS, err := fs.Sub(embedFS, "assets")
 	if err != nil {
 		os.Exit(1)
 	}
 
-	go http.Serve(listener, http.FileServer(http.FS(subFS)))
+	docRoot := ""
+	if %v {
+		if dr, drErr := os.MkdirTemp("", "pphlx-desktop-docroot-*"); drErr == nil {
+			docRoot = dr
+			defer os.RemoveAll(docRoot)
+			_ = extractEmbeddedAssets(subFS, docRoot)
+		}
+	}
+
+	go http.Serve(listener, buildHandler(subFS, docRoot))
+
+	dataPath := ""
+	if cacheDir, err := os.UserCacheDir(); err == nil {
+		dataPath = filepath.Join(cacheDir, "pphlx-desktop", %q)
+		_ = os.MkdirAll(dataPath, 0o755)
+	}
 
 	w := webview2.NewWithOptions(webview2.WebViewOptions{
 		Debug:     false,
+		AutoFocus: true,
+		DataPath:  dataPath,
 		WindowOptions: webview2.WindowOptions{
-			Title:  "PPHLX Desktop Application",
-			Width:  1024,
-			Height: 768,
+			Title:  %q,
+			Width:  %d,
+			Height: %d,
+			Center: true,
 		},
 	})
 	if w == nil {
@@ -1313,7 +1693,32 @@ func main() {
 	}
 	defer w.Destroy()
 
+	hwnd := uintptr(w.Window())
+	if %v {
+		setWindowIconFromResource(hwnd)
+	}
+
 	// Bind Core Standard Drivers
+	user32 := syscall.NewLazyDLL("user32.dll")
+	showWindow := user32.NewProc("ShowWindow")
+	isZoomed := user32.NewProc("IsZoomed")
+
+	w.Bind("pphlxDesktopMinimize", func() {
+		if hwnd != 0 {
+			showWindow.Call(hwnd, 6) // SW_MINIMIZE
+		}
+	})
+
+	w.Bind("pphlxDesktopMaximize", func() {
+		if hwnd != 0 {
+			zoomed, _, _ := isZoomed.Call(hwnd)
+			if zoomed != 0 {
+				showWindow.Call(hwnd, 9) // SW_RESTORE
+			} else {
+				showWindow.Call(hwnd, 3) // SW_MAXIMIZE
+			}
+		}
+	})
 	w.Bind("pphlxDesktopOpenFile", func() string {
 		cmd := exec.Command("powershell", "-NoProfile", "-Command", "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; if ($d.ShowDialog() -eq 'OK') { $d.FileName }")
 		out, err := cmd.Output()
@@ -1335,25 +1740,33 @@ func main() {
 	w.Bind("pphlxDesktopShowNotification", func(title, message string) {
 		escapedTitle := strings.ReplaceAll(title, "'", "''")
 		escapedMsg := strings.ReplaceAll(message, "'", "''")
-		cmd := exec.Command("powershell", "-NoProfile", "-Command", "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.MessageBox]::Show('" + escapedMsg + "', '" + escapedTitle + "')")
-		cmd.Run()
+		cmd := exec.Command("powershell", "-NoProfile", "-Command", "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.MessageBox]::Show('"+escapedMsg+"', '"+escapedTitle+"')")
+		_ = cmd.Run()
 	})
 
 	w.Bind("pphlxDesktopClose", func() {
 		w.Terminate()
 	})
 
-	// Run all custom developer-defined extensions
 	for _, reg := range extensionRegistrators {
 		reg(w)
 	}
 
-	w.Navigate(fmt.Sprintf("http://127.0.0.1:%%d", port))
+	w.Navigate(fmt.Sprintf("http://127.0.0.1:%%d/", port))
 	w.Run()
 }
-`, config.OutDir, config.OutDir)
-		} else {
-			desktopSource = fmt.Sprintf(`package main
+`, routerCode, desktopPhpMode, baseName, appTitle, winWidth, winHeight, hasEmbeddedIcon)
+				} else {
+					stageGoMod = `module pphlx_desktop_app
+
+go 1.25.6
+
+require github.com/webview/webview_go v0.0.0-20240831120633-6173450d4dd6
+`
+					stageGoSum = `github.com/webview/webview_go v0.0.0-20240831120633-6173450d4dd6 h1:VQpB2SpK88C6B5lPHTuSZKb2Qee1QWwiFlC5CKY4AW0=
+github.com/webview/webview_go v0.0.0-20240831120633-6173450d4dd6/go.mod h1:yE65LFCeWf4kyWD5re+h4XNvOHJEXOCOuJZ4v8l5sgk=
+`
+					desktopSource = fmt.Sprintf(`package main
 
 import (
 	"embed"
@@ -1361,14 +1774,16 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/http/cgi"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"github.com/webview/webview_go"
 )
 
-//go:embed %s/*
+//go:embed all:assets
 var embedFS embed.FS
 
 type DesktopWindow interface {
@@ -1381,6 +1796,7 @@ func RegisterExtension(reg func(DesktopWindow)) {
 	extensionRegistrators = append(extensionRegistrators, reg)
 }
 
+%s
 func main() {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -1390,24 +1806,30 @@ func main() {
 	defer listener.Close()
 	port := listener.Addr().(*net.TCPAddr).Port
 
-	subFS, err := fs.Sub(embedFS, "%s")
+	subFS, err := fs.Sub(embedFS, "assets")
 	if err != nil {
 		os.Exit(1)
 	}
 
-	go http.Serve(listener, http.FileServer(http.FS(subFS)))
+	docRoot := ""
+	if %v {
+		if dr, drErr := os.MkdirTemp("", "pphlx-desktop-docroot-*"); drErr == nil {
+			docRoot = dr
+			defer os.RemoveAll(docRoot)
+			_ = extractEmbeddedAssets(subFS, docRoot)
+		}
+	}
+
+	go http.Serve(listener, buildHandler(subFS, docRoot))
 
 	w := webview.New(false)
 	defer w.Destroy()
-	w.SetTitle("PPHLX Desktop Application")
-	w.SetSize(1024, 768, webview.HintNone)
+	w.SetTitle(%q)
+	w.SetSize(%d, %d, webview.HintNone)
 
-	// Bind Core Standard Drivers
 	w.Bind("pphlxDesktopOpenFile", func() string {
 		var cmd *exec.Cmd
 		switch runtime.GOOS {
-		case "windows":
-			cmd = exec.Command("powershell", "-NoProfile", "-Command", "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; if ($d.ShowDialog() -eq 'OK') { $d.FileName }")
 		case "darwin":
 			cmd = exec.Command("osascript", "-e", "POSIX path of (choose file)")
 		default:
@@ -1423,8 +1845,6 @@ func main() {
 	w.Bind("pphlxDesktopSaveFile", func() string {
 		var cmd *exec.Cmd
 		switch runtime.GOOS {
-		case "windows":
-			cmd = exec.Command("powershell", "-NoProfile", "-Command", "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.SaveFileDialog; if ($d.ShowDialog() -eq 'OK') { $d.FileName }")
 		case "darwin":
 			cmd = exec.Command("osascript", "-e", "POSIX path of (choose file name)")
 		default:
@@ -1440,89 +1860,48 @@ func main() {
 	w.Bind("pphlxDesktopShowNotification", func(title, message string) {
 		var cmd *exec.Cmd
 		switch runtime.GOOS {
-		case "windows":
-			escapedTitle := strings.ReplaceAll(title, "'", "''")
-			escapedMsg := strings.ReplaceAll(message, "'", "''")
-			cmd = exec.Command("powershell", "-NoProfile", "-Command", "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.MessageBox]::Show('" + escapedMsg + "', '" + escapedTitle + "')")
 		case "darwin":
 			cmd = exec.Command("osascript", "-e", fmt.Sprintf("display notification \"%%s\" with title \"%%s\"", message, title))
 		default:
 			cmd = exec.Command("notify-send", title, message)
 		}
-		cmd.Run()
+		_ = cmd.Run()
 	})
 
 	w.Bind("pphlxDesktopClose", func() {
 		w.Terminate()
 	})
 
-	// Run all custom developer-defined extensions
 	for _, reg := range extensionRegistrators {
 		reg(w)
 	}
 
-	w.Navigate(fmt.Sprintf("http://127.0.0.1:%%d", port))
+	w.Navigate(fmt.Sprintf("http://127.0.0.1:%%d/", port))
 	w.Run()
 }
-`, config.OutDir, config.OutDir)
-		}
+`, routerCode, desktopPhpMode, appTitle, winWidth, winHeight)
+				}
 
-		// Check for custom bridge files in src/desktop/
-		var copiedBridges []string
-		desktopSrcDir := filepath.Join(projectDir, config.SrcDir, "desktop")
-		if _, err := os.Stat(desktopSrcDir); err == nil {
-			files, _ := os.ReadDir(desktopSrcDir)
-			for _, file := range files {
-				if strings.HasSuffix(file.Name(), ".go") {
-					srcFilePath := filepath.Join(desktopSrcDir, file.Name())
-					dstFilePath := filepath.Join(projectDir, "temp_bridge_"+file.Name())
-					input, err := os.ReadFile(srcFilePath)
-					if err == nil {
-						err = os.WriteFile(dstFilePath, input, 0644)
-						if err == nil {
-							copiedBridges = append(copiedBridges, dstFilePath)
-						}
-					}
+				_ = os.WriteFile(filepath.Join(stageDir, "go.mod"), []byte(stageGoMod), 0644)
+				_ = os.WriteFile(filepath.Join(stageDir, "go.sum"), []byte(stageGoSum), 0644)
+				_ = os.WriteFile(filepath.Join(stageDir, "main.go"), []byte(desktopSource), 0644)
+
+				ldflags := "-s -w"
+				if goos == "windows" {
+					ldflags = "-H=windowsgui -s -w"
+				}
+				args := []string{"build", "-mod=mod", "-ldflags", ldflags, "-o", binaryPath, "."}
+				cmd := exec.Command("go", args...)
+				cmd.Dir = stageDir
+				cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch)
+
+				output, cmdErr := cmd.CombinedOutput()
+				if cmdErr != nil {
+					fmt.Printf("[Error] Failed to compile Desktop Native Application: %v\nOutput: %s\n", cmdErr, string(output))
+				} else {
+					fmt.Printf("✓ Desktop Native Application compiled successfully: %s (Target OS: %s, Arch: %s, Runtime: %s)\n", binaryPath, goos, goarch, map[bool]string{true: "php", false: "static"}[desktopPhpMode])
 				}
 			}
-		}
-
-		err = os.WriteFile(desktopFile, []byte(desktopSource), 0644)
-		if err == nil {
-			buildFiles := []string{desktopFile}
-			buildFiles = append(buildFiles, copiedBridges...)
-
-			args := []string{"build", "-o", binaryPath}
-			args = append(args, buildFiles...)
-
-			cmd := exec.Command("go", args...)
-			cmd.Dir = projectDir
-
-			if config.Output.Goos != "" || config.Output.Goarch != "" {
-				cmd.Env = os.Environ()
-				if config.Output.Goos != "" {
-					cmd.Env = append(cmd.Env, "GOOS="+config.Output.Goos)
-				}
-				if config.Output.Goarch != "" {
-					cmd.Env = append(cmd.Env, "GOARCH="+config.Output.Goarch)
-				}
-			}
-
-			output, cmdErr := cmd.CombinedOutput()
-
-			// Clean up all temporary files
-			os.Remove(desktopFile)
-			for _, bridge := range copiedBridges {
-				os.Remove(bridge)
-			}
-
-			if cmdErr != nil {
-				fmt.Printf("[Error] Failed to compile Desktop Native Application: %v\nOutput: %s\n", cmdErr, string(output))
-			} else {
-				fmt.Printf("✓ Desktop Native Application compiled successfully: %s (Target OS: %s, Arch: %s)\n", binaryPath, goos, config.Output.Goarch)
-			}
-		} else {
-			fmt.Printf("[Error] Failed to write desktop build file: %v\n", err)
 		}
 	}
 
@@ -3170,7 +3549,7 @@ func getRelativePath(fromPathPath, toPathPath string) string {
 
 // parseMjsField extracts a configuration string property from JavaScript .mjs config using regex
 func parseMjsField(content string, fieldName string) string {
-	re := regexp.MustCompile(fmt.Sprintf(`(?m)%s\s*:\s*["']([^"']+)["']`, fieldName))
+	re := regexp.MustCompile(fmt.Sprintf(`(?m)\b%s\s*:\s*["']([^"']+)["']`, regexp.QuoteMeta(fieldName)))
 	matches := re.FindStringSubmatch(content)
 	if len(matches) > 1 {
 		return matches[1]
@@ -3178,14 +3557,130 @@ func parseMjsField(content string, fieldName string) string {
 	return ""
 }
 
+// parseMjsInt extracts a configuration integer property from JavaScript .mjs config using regex
+func parseMjsInt(content string, fieldName string) int {
+	re := regexp.MustCompile(fmt.Sprintf(`(?m)\b%s\s*:\s*(\d+)`, regexp.QuoteMeta(fieldName)))
+	matches := re.FindStringSubmatch(content)
+	if len(matches) > 1 {
+		val := 0
+		fmt.Sscanf(matches[1], "%d", &val)
+		return val
+	}
+	return 0
+}
+
 // parseMjsBool extracts a configuration boolean property from JavaScript .mjs config using regex
 func parseMjsBool(content string, fieldName string) bool {
-	re := regexp.MustCompile(fmt.Sprintf(`(?m)%s\s*:\s*(true|false)`, fieldName))
+	re := regexp.MustCompile(fmt.Sprintf(`(?m)\b%s\s*:\s*(true|false)`, regexp.QuoteMeta(fieldName)))
 	matches := re.FindStringSubmatch(content)
 	if len(matches) > 1 {
 		return matches[1] == "true"
 	}
 	return false
+}
+
+// parseMjsOptionalBool extracts a tri-state boolean property (nil if omitted)
+func parseMjsOptionalBool(content string, fieldName string) *bool {
+	re := regexp.MustCompile(fmt.Sprintf(`(?m)\b%s\s*:\s*(true|false)`, regexp.QuoteMeta(fieldName)))
+	matches := re.FindStringSubmatch(content)
+	if len(matches) > 1 {
+		v := matches[1] == "true"
+		return &v
+	}
+	return nil
+}
+
+// parseMjsBlock extracts the inner text of a named object literal block (e.g. desktop: { ... })
+func parseMjsBlock(content string, blockName string) string {
+	re := regexp.MustCompile(fmt.Sprintf(`(?m)\b%s\s*:\s*\{`, regexp.QuoteMeta(blockName)))
+	loc := re.FindStringIndex(content)
+	if loc == nil {
+		return ""
+	}
+	start := loc[1]
+	depth := 1
+	for i := start; i < len(content); i++ {
+		switch content[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return content[start:i]
+			}
+		}
+	}
+	return ""
+}
+
+// injectFrameworkSignature adds a non-intrusive PPHLX comment after <!DOCTYPE html>
+// and a standard <meta name="generator"> tag inside <head>, preserving PHP blocks and avoiding duplicates.
+func injectFrameworkSignature(html string, version string) string {
+	comment := fmt.Sprintf("<!-- Built with PPHLX v%s · https://pphlx.org -->", version)
+	metaTag := fmt.Sprintf(`<meta name="generator" content="PPHLX v%s">`, version)
+
+	if !strings.Contains(html, "Built with PPHLX") {
+		doctypeRe := regexp.MustCompile(`(?i)<!DOCTYPE\s+html[^>]*>`)
+		if loc := doctypeRe.FindStringIndex(html); loc != nil {
+			html = html[:loc[1]] + "\n" + comment + html[loc[1]:]
+		}
+	}
+
+	hasGenerator := regexp.MustCompile(`(?i)<meta[^>]+name=["']generator["']`).MatchString(html)
+	if !hasGenerator {
+		headCloseRe := regexp.MustCompile(`(?i)</head>`)
+		if loc := headCloseRe.FindStringIndex(html); loc != nil {
+			html = html[:loc[0]] + "  " + metaTag + "\n" + html[loc[0]:]
+		}
+	}
+
+	return html
+}
+
+// sanitizeBinaryName converts an appName string into a safe executable filename base
+func sanitizeBinaryName(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "app"
+	}
+	var b strings.Builder
+	for _, r := range name {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+			b.WriteRune(r)
+		} else if r == ' ' {
+			b.WriteRune('-')
+		}
+	}
+	res := strings.Trim(b.String(), "-_.")
+	if res == "" {
+		return "app"
+	}
+	return res
+}
+
+// copyDirFiles recursively copies all regular files from src to dst (used for Go embed staging)
+func copyDirFiles(src, dst string) error {
+	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if info.IsDir() {
+			return os.MkdirAll(target, 0755)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0644)
+	})
 }
 
 // parsePphlxBrackets converts custom {|= } and {| } tags to standard PHP echo and code blocks
@@ -3652,7 +4147,7 @@ func runMCPServer() {
 				JSONRPC: "2.0",
 				ID:      req.ID,
 				Result: map[string]any{
-					"protocolVersion": time.Now().Format("02-01-2006"),
+					"protocolVersion": "2025-03-26",
 					"capabilities": map[string]any{
 						"tools": map[string]any{},
 					},

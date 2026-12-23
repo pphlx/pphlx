@@ -1,4 +1,5 @@
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
 
 $CoreDir = Get-Location
 $RootDir = Split-Path $CoreDir -Parent
@@ -35,31 +36,31 @@ Write-Host "`n[Step 1/5] Cross-compiling Go binaries for all platform targets...
 Write-Host "  -> Compiling windows/amd64..." -ForegroundColor Gray
 $env:GOOS = "windows"; $env:GOARCH = "amd64"
 $WinExe = Join-Path $CoreDir "pphlx-win.exe"
-go build -o $WinExe main.go main_cli.go
+go build -o $WinExe .
 
 # Linux x64 & ARM64
 Write-Host "  -> Compiling linux/amd64..." -ForegroundColor Gray
 $env:GOOS = "linux"; $env:GOARCH = "amd64"
 $LinuxAmd64 = Join-Path $CoreDir "pphlx-linux-amd64"
-go build -o $LinuxAmd64 main.go main_cli.go
+go build -o $LinuxAmd64 .
 $LinuxBin = Join-Path $CoreDir "pphlx-linux"
 Copy-Item $LinuxAmd64 $LinuxBin -Force
 
 Write-Host "  -> Compiling linux/arm64..." -ForegroundColor Gray
 $env:GOOS = "linux"; $env:GOARCH = "arm64"
 $LinuxArm64 = Join-Path $CoreDir "pphlx-linux-arm64"
-go build -o $LinuxArm64 main.go main_cli.go
+go build -o $LinuxArm64 .
 
 # macOS Intel & Apple Silicon
 Write-Host "  -> Compiling darwin/amd64..." -ForegroundColor Gray
 $env:GOOS = "darwin"; $env:GOARCH = "amd64"
 $MacosAmd64 = Join-Path $CoreDir "pphlx-macos-amd64"
-go build -o $MacosAmd64 main.go main_cli.go
+go build -o $MacosAmd64 .
 
 Write-Host "  -> Compiling darwin/arm64..." -ForegroundColor Gray
 $env:GOOS = "darwin"; $env:GOARCH = "arm64"
 $MacosArm64 = Join-Path $CoreDir "pphlx-macos-arm64"
-go build -o $MacosArm64 main.go main_cli.go
+go build -o $MacosArm64 .
 $MacosBin = Join-Path $CoreDir "pphlx-macos"
 Copy-Item $MacosArm64 $MacosBin -Force
 
@@ -73,12 +74,26 @@ go build -o $WasmBin .
 Remove-Item env:GOOS -ErrorAction SilentlyContinue
 Remove-Item env:GOARCH -ErrorAction SilentlyContinue
 
-# 3. Create Tarballs & Zip Archives inside releases/
+# 3. Create Tarballs & Zip Archives inside releases/ (package Unix binary as 'pphlx' to match install.sh & Homebrew formula)
 Write-Host "`n[Step 2/5] Creating release archives inside releases/..." -ForegroundColor Yellow
-tar -czf (Join-Path $ReleasesDir "pphlx-darwin-arm64.tar.gz") -C $CoreDir pphlx-macos
-tar -czf (Join-Path $ReleasesDir "pphlx-darwin-amd64.tar.gz") -C $CoreDir pphlx-macos-amd64
-tar -czf (Join-Path $ReleasesDir "pphlx-linux-arm64.tar.gz") -C $CoreDir pphlx-linux-arm64
-tar -czf (Join-Path $ReleasesDir "pphlx-linux-amd64.tar.gz") -C $CoreDir pphlx-linux-amd64
+$StageRoot = Join-Path $env:TEMP ("pphlx-archive-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Force -Path $StageRoot | Out-Null
+try {
+    $TarPairs = @(
+        @{ Archive = "pphlx-darwin-arm64.tar.gz"; Src = $MacosArm64 },
+        @{ Archive = "pphlx-darwin-amd64.tar.gz"; Src = $MacosAmd64 },
+        @{ Archive = "pphlx-linux-arm64.tar.gz";  Src = $LinuxArm64 },
+        @{ Archive = "pphlx-linux-amd64.tar.gz";  Src = $LinuxAmd64 }
+    )
+    foreach ($Pair in $TarPairs) {
+        $Sub = Join-Path $StageRoot ($Pair.Archive -replace '\.tar\.gz$', '')
+        New-Item -ItemType Directory -Force -Path $Sub | Out-Null
+        Copy-Item $Pair.Src (Join-Path $Sub "pphlx") -Force
+        tar -czf (Join-Path $ReleasesDir $Pair.Archive) -C $Sub pphlx
+    }
+} finally {
+    Remove-Item -Path $StageRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
 Compress-Archive -Path $WinExe -DestinationPath (Join-Path $ReleasesDir "pphlx-windows-amd64.zip") -Force
 
 # 4. Build MSI Installer

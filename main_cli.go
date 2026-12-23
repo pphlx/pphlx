@@ -225,10 +225,25 @@ func main() {
 			config.Site = parseMjsField(configStr, "site")
 			config.Base = parseMjsField(configStr, "base")
 			config.Sitemap = parseMjsBool(configStr, "sitemap")
+			config.Generator = parseMjsOptionalBool(configStr, "generator")
 			config.Default = parseMjsField(configStr, "default")
 			targetVal := parseMjsField(configStr, "target")
 			if targetVal != "" {
 				config.Output.Target = targetVal
+			}
+			if goosVal := parseMjsField(configStr, "goos"); goosVal != "" {
+				config.Output.Goos = goosVal
+			}
+			if goarchVal := parseMjsField(configStr, "goarch"); goarchVal != "" {
+				config.Output.Goarch = goarchVal
+			}
+			if desktopBlock := parseMjsBlock(configStr, "desktop"); desktopBlock != "" {
+				config.Output.Desktop.Title = parseMjsField(desktopBlock, "title")
+				config.Output.Desktop.Width = parseMjsInt(desktopBlock, "width")
+				config.Output.Desktop.Height = parseMjsInt(desktopBlock, "height")
+				config.Output.Desktop.AppName = parseMjsField(desktopBlock, "appName")
+				config.Output.Desktop.Icon = parseMjsField(desktopBlock, "icon")
+				config.Output.Desktop.Runtime = parseMjsField(desktopBlock, "runtime")
 			}
 		} else {
 			if err := json.Unmarshal(configData, &config); err != nil {
@@ -314,6 +329,24 @@ func main() {
 				if profile.Output.Goarch != "" {
 					envCfg.Output.Goarch = profile.Output.Goarch
 				}
+				if profile.Output.Desktop.Title != "" {
+					envCfg.Output.Desktop.Title = profile.Output.Desktop.Title
+				}
+				if profile.Output.Desktop.Width > 0 {
+					envCfg.Output.Desktop.Width = profile.Output.Desktop.Width
+				}
+				if profile.Output.Desktop.Height > 0 {
+					envCfg.Output.Desktop.Height = profile.Output.Desktop.Height
+				}
+				if profile.Output.Desktop.AppName != "" {
+					envCfg.Output.Desktop.AppName = profile.Output.Desktop.AppName
+				}
+				if profile.Output.Desktop.Icon != "" {
+					envCfg.Output.Desktop.Icon = profile.Output.Desktop.Icon
+				}
+				if profile.Output.Desktop.Runtime != "" {
+					envCfg.Output.Desktop.Runtime = profile.Output.Desktop.Runtime
+				}
 				if envCfg.Output.Target == "" {
 					envCfg.Output.Target = "php"
 				}
@@ -354,6 +387,24 @@ func main() {
 		}
 		if profile.Output.Goarch != "" {
 			config.Output.Goarch = profile.Output.Goarch
+		}
+		if profile.Output.Desktop.Title != "" {
+			config.Output.Desktop.Title = profile.Output.Desktop.Title
+		}
+		if profile.Output.Desktop.Width > 0 {
+			config.Output.Desktop.Width = profile.Output.Desktop.Width
+		}
+		if profile.Output.Desktop.Height > 0 {
+			config.Output.Desktop.Height = profile.Output.Desktop.Height
+		}
+		if profile.Output.Desktop.AppName != "" {
+			config.Output.Desktop.AppName = profile.Output.Desktop.AppName
+		}
+		if profile.Output.Desktop.Icon != "" {
+			config.Output.Desktop.Icon = profile.Output.Desktop.Icon
+		}
+		if profile.Output.Desktop.Runtime != "" {
+			config.Output.Desktop.Runtime = profile.Output.Desktop.Runtime
 		}
 		fmt.Printf("Loaded environment profile: %s (Target: %s, OutDir: %s)\n", cliEnv, config.Output.Target, config.OutDir)
 	}

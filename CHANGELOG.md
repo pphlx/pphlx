@@ -5,6 +5,29 @@ All notable changes to the **PPHLX Compiler Core** will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-23
+
+### Added
+- **Native Desktop Build Engine (`--target desktop`)**:
+  - Configurable `output.desktop` block in `pphlx.config.mjs` / `.cjs` / `.json`: `title`, `width`, `height`, `appName`, `icon`, and `runtime: 'static' | 'php'` (plus `output.goos` / `output.goarch` and `--env` profile overrides).
+  - Pure-Go **Windows PE `.rsrc` icon embedding** (`winres.go`): generates COFF `.syso` (`RT_ICON` + `RT_GROUP_ICON`) with zero external tools (`rc.exe` / `windres`). Embeds `.ico` directly and auto-converts `.png` into multi-size (`16`, `32`, `48`, `256` px) PNG-in-ICO frames, with fallback order `output.desktop.icon` → `public/favicon.ico` → `public/favicon.png` → `dist/favicon.ico` → `dist/favicon.png`. Rejects `.svg` with an actionable warning.
+  - **Per-Monitor DPI Awareness v2** (`SetProcessDpiAwarenessContext` with `shcore` / `SetProcessDPIAware` fallback) for crisp text, SVG icons, title bars, and native Open/Save dialogs on `125%`, `150%`, and `4K` displays.
+  - Writable WebView2 `DataPath` under `os.UserCacheDir()/pphlx-desktop/<appName>` so installed apps in read-only directories initialize reliably.
+  - Full `pphlx.desktop.window.minimize()` and `maximize()` bindings on Windows (`ShowWindow` / `IsZoomed`).
+- **Framework Identity Signature**:
+  - Automatically injects `<!-- Built with PPHLX v2.0.0 · https://pphlx.org -->` after `<!DOCTYPE html>` and `<meta name="generator" content="PPHLX v2.0.0">` before `</head>` (opt-out with `generator: false`; skipped for `blade` and `twig`; preserves leading `<?php` blocks).
+- **Full `php-cgi` (`net/http/cgi`) Runtime Router**:
+  - Extracts embedded assets to a temp docroot on startup and routes `/` to `index.html` (or `index.php` fallback) in both `standalone` and `desktop` (`runtime: 'php'`), enabling `$_GET`, `$_POST`, sessions, cookies, redirects, and `include`/`require`.
+
+### Fixed
+- `desktop` static mode now emits `.html` instead of `.php` (zero PHP required on user machines) and compiles Windows GUI apps with `-H=windowsgui -s -w` (no CMD console flash).
+- Temp-staged `desktop` and `standalone` builds prevent stray `desktop_main.go` / `standalone_main.go` files and accidental self-embedding.
+- Updated `build-release.ps1` to compile `.` (including `winres.go`), `pphlx.wxs` MSI version to `2.0.0`, and installer fallback tags to `v2.0.0`.
+- Fixed MCP `protocolVersion` to use spec date `"2025-03-26"` instead of `time.Now()`.
+- Cleaned empty leftover `templates/minimal/components` and `templates/minimal/layouts` directories.
+
+---
+
 ## [1.1.9] - 2026-09-14
 
 ### Added

@@ -4,7 +4,7 @@
     <Product Id="*" 
              Name="PPHLX CLI" 
              Language="1033" 
-             Version="1.0.0" 
+             Version="2.0.0" 
              Manufacturer="Jackie Crafts Private Limited" 
              UpgradeCode="5F9D7C4A-2B1D-4A73-8C6A-3F9C4A28B101">
              

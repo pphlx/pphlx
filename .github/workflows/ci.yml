@@ -1,0 +1,98 @@
+name: CI
+
+# Verification-only workflow: does NOT publish releases, npm packages, or tags.
+# - On push / PR: runs vet, tests, and cross-compile checks on Ubuntu and Windows.
+# - Manual (workflow_dispatch): downloads the latest published macOS binary and smoke-tests a sample project.
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      test_macos_release:
+        description: 'Download and smoke-test the latest published macOS release binary'
+        type: boolean
+        default: true
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, windows-latest ]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Vet
+        run: go vet .
+
+      - name: Build CLI binary
+        run: go build -o pphlx-ci .
+
+      - name: Verify CLI version
+        shell: bash
+        run: ./pphlx-ci version
+
+      - name: Run unit and build tests (Windows)
+        if: runner.os == 'Windows'
+        run: go test -v .
+
+      - name: Run unit tests (Linux)
+        if: runner.os == 'Linux'
+        run: go test -v -short .
+
+      - name: Cross-compile all release targets (macOS, Linux, Windows, WASM)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          GOOS=darwin GOARCH=arm64 go build -o /tmp/pphlx-darwin-arm64 .
+          GOOS=darwin GOARCH=amd64 go build -o /tmp/pphlx-darwin-amd64 .
+          GOOS=linux  GOARCH=arm64 go build -o /tmp/pphlx-linux-arm64 .
+          GOOS=linux  GOARCH=amd64 go build -o /tmp/pphlx-linux-amd64 .
+          GOOS=windows GOARCH=amd64 go build -o /tmp/pphlx-win.exe .
+          GOOS=js     GOARCH=wasm  go build -o /tmp/pphlx.wasm .
+
+  macos-release-smoke:
+    if: github.event_name == 'workflow_dispatch' && inputs.test_macos_release
+    runs-on: macos-15-intel
+    steps:
+      - name: Download latest published macOS release binary
+        shell: bash
+        run: |
+          curl -fsSL "https://github.com/pphlx/pphlx/releases/latest/download/pphlx-darwin-amd64.tar.gz" -o /tmp/pphlx.tar.gz
+          tar -xzf /tmp/pphlx.tar.gz -C /tmp
+          chmod +x /tmp/pphlx
+          /tmp/pphlx --version
+
+      - name: Smoke-test compiling sample project on macOS
+        shell: bash
+        run: |
+          SAMPLE_DIR="$(mktemp -d)"
+          mkdir -p "$SAMPLE_DIR/src"
+          cat > "$SAMPLE_DIR/pphlx.config.mjs" <<'EOF'
+          export default {
+            srcDir: 'src',
+            outDir: 'dist',
+            output: { target: 'ssg' }
+          };
+          EOF
+          cat > "$SAMPLE_DIR/src/index.pphx" <<'EOF'
+          <!doctype html>
+          <html><head><title>macOS Smoke</title></head><body><h1>OK</h1></body></html>
+          EOF
+          cd "$SAMPLE_DIR"
+          /tmp/pphlx build
+          test -f dist/index.html
+          grep -q "Built with PPHLX" dist/index.html
+          cat dist/index.html
