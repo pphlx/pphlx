@@ -1,9 +1,9 @@
 {
   "author": "PPHLX",
   "dependencies": {
-    "pphlx": "2.0.0"
+    "pphlx": "2.0.1"
   },
-  "name": "pphlx-minimal",
+  "name": "minimal",
   "version": "1.0.0",
   "description": "Minimal PPHLX starter kit with zero configuration",
   "keywords": [

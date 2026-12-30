@@ -1,0 +1,1 @@
+<template><a class="beacon-card" href="{{href ?? '#'}}"><p class="beacon-card-title">{{title}}</p><div class="beacon-card-body">{{slot}}</div></a></template>

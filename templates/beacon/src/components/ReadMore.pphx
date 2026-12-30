@@ -1,0 +1,1 @@
+<template><a class="beacon-readmore" href="{{href ?? '#'}}"><span>→</span><span>{{slot}}</span></a></template>

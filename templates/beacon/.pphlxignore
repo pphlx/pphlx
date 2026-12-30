@@ -1,0 +1,3 @@
+# Add files or folders to exclude from PPHLX builds
+*.bak
+.DS_Store

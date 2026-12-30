@@ -1,0 +1,23 @@
+{
+  "name": "beacon",
+  "version": "1.0.0",
+  "description": "Beacon — Fast, zero-Node documentation template for PPHLX (.md & .mdhx)",
+  "license": "MIT",
+  "keywords": [
+    "pphlx",
+    "beacon",
+    "docs",
+    "documentation",
+    "markdown",
+    "mdhx"
+  ],
+  "scripts": {
+    "dev": "pphlx dev",
+    "build": "pphlx build",
+    "preview": "pphlx preview",
+    "check": "pphlx check"
+  },
+  "dependencies": {
+    "pphlx": "2.0.1"
+  }
+}

@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="beacon-grad" x1="16" y1="8" x2="48" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="52%" stop-color="#6366f1"/>
+      <stop offset="100%" stop-color="#a855f7"/>
+    </linearGradient>
+    <linearGradient id="beacon-beam" x1="32" y1="22" x2="4" y2="8" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7dd3fc" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="beacon-beam-r" x1="32" y1="22" x2="60" y2="8" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c4b5fd" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#818cf8" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="beacon-core" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="45%" stop-color="#7dd3fc"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <!-- Soft light beams -->
+  <path d="M27 21L4 8L2 18L26 25Z" fill="url(#beacon-beam)"/>
+  <path d="M37 21L60 8L62 18L38 25Z" fill="url(#beacon-beam-r)"/>
+  <!-- Spire & roof -->
+  <path d="M32 7L39 16H25L32 7Z" fill="url(#beacon-grad)"/>
+  <!-- Lantern housing -->
+  <rect x="26" y="16" width="12" height="10" rx="2" fill="#0f172a" stroke="url(#beacon-grad)" stroke-width="2"/>
+  <circle cx="32" cy="21" r="6" fill="url(#beacon-core)"/>
+  <!-- Tower body -->
+  <path d="M25 28H39L44 54C44.2 55.2 43.3 56.2 42.1 56.2H21.9C20.7 56.2 19.8 55.2 20 54L25 28Z" fill="url(#beacon-grad)"/>
+  <!-- Diagonal glass stripe -->
+  <path d="M23.5 36L40.6 32.5L41.8 39L22.2 43Z" fill="#ffffff" fill-opacity="0.22"/>
+  <!-- Doorway -->
+  <path d="M28.5 56.2V50.5C28.5 48.6 30.1 47 32 47C33.9 47 35.5 48.6 35.5 50.5V56.2H28.5Z" fill="#0f172a" fill-opacity="0.55"/>
+  <!-- Base plinth -->
+  <rect x="16" y="55.5" width="32" height="4" rx="2" fill="url(#beacon-grad)"/>
+</svg>

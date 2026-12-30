@@ -27,7 +27,7 @@ import (
 )
 
 // Single source of truth for PPHLX compiler version
-const Version = "2.0.0"
+const Version = "2.0.1"
 
 // DesktopConfig holds optional native desktop WebView settings
 type DesktopConfig struct {
@@ -190,7 +190,10 @@ func RunDiagnostics(srcDir string, projectDir string) []Diagnostic {
 	}
 
 	_ = filepath.Walk(srcDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() || !strings.HasSuffix(info.Name(), ".pphx") {
+		isPphx := strings.HasSuffix(info.Name(), ".pphx")
+		isMdhx := isMdhxFile(info.Name())
+		isMd := isPlainMarkdownFile(info.Name())
+		if err != nil || info.IsDir() || (!isPphx && !isMdhx && !isMd) {
 			return nil
 		}
 
@@ -206,57 +209,101 @@ func RunDiagnostics(srcDir string, projectDir string) []Diagnostic {
 			relPath = path
 		}
 
-		// 1. Check for broken image/asset paths (<img src> and <link href>)
-		matches := append(imgSrcRegex.FindAllStringSubmatchIndex(content, -1), linkHrefRegex.FindAllStringSubmatchIndex(content, -1)...)
-		for _, m := range matches {
-			if len(m) >= 4 {
-				srcVal := content[m[2]:m[3]]
-				// Skip dynamic PHP expressions, HTTP URLs, external CSS stylesheets, data URIs, or absolute web paths
-				if strings.HasPrefix(srcVal, "http://") || strings.HasPrefix(srcVal, "https://") ||
-					strings.HasPrefix(srcVal, "//") || strings.HasPrefix(srcVal, "data:") ||
-					strings.HasPrefix(srcVal, "<?") || strings.HasPrefix(srcVal, "{|") ||
-					strings.HasSuffix(srcVal, ".css") {
-					continue
-				}
-
-				// Resolve asset relative to srcDir, projectDir, publicDir, or file dir
-				assetPath1 := filepath.Join(filepath.Dir(path), srcVal)
-				assetPath2 := filepath.Join(srcDir, strings.TrimPrefix(srcVal, "/"))
-				assetPath3 := filepath.Join(projectDir, strings.TrimPrefix(srcVal, "/"))
-				assetPath4 := filepath.Join(projectDir, "public", strings.TrimPrefix(srcVal, "/"))
-				assetPath5 := filepath.Join(srcDir, "assets", strings.TrimPrefix(srcVal, "/"))
-				assetPath6 := filepath.Join(projectDir, "public", "assets", strings.TrimPrefix(srcVal, "/"))
-
-				if !projectFileExists(assetPath1) && !projectFileExists(assetPath2) && !projectFileExists(assetPath3) && !projectFileExists(assetPath4) && !projectFileExists(assetPath5) && !projectFileExists(assetPath6) {
-					lineNo := 1
-					for i, line := range lines {
-						if strings.Contains(line, srcVal) {
-							lineNo = i + 1
-							break
-						}
-					}
-					snippet := ""
-					if lineNo <= len(lines) {
-						snippet = strings.TrimSpace(lines[lineNo-1])
-					}
-					diagnostics = append(diagnostics, Diagnostic{
-						File:    relPath,
-						Line:    lineNo,
-						Column:  1,
-						Code:    "Asset Resolution Warning",
-						Message: fmt.Sprintf("Asset not found in local workspace paths: '%s'", srcVal),
-						Snippet: snippet,
-					})
+		// 1. Check for broken image/asset paths (<img src>, <link href>, and Markdown ![alt](src))
+		var assetSources []string
+		for _, m := range append(imgSrcRegex.FindAllStringSubmatch(content, -1), linkHrefRegex.FindAllStringSubmatch(content, -1)...) {
+			if len(m) >= 2 {
+				assetSources = append(assetSources, m[1])
+			}
+		}
+		if isMd || isMdhx {
+			for _, m := range mdImageRegex.FindAllStringSubmatch(content, -1) {
+				if len(m) >= 3 {
+					assetSources = append(assetSources, m[2])
 				}
 			}
 		}
+		for _, srcVal := range assetSources {
+			// Skip dynamic PHP expressions, HTTP URLs, external CSS stylesheets, data URIs, or absolute web paths
+			if strings.HasPrefix(srcVal, "http://") || strings.HasPrefix(srcVal, "https://") ||
+				strings.HasPrefix(srcVal, "//") || strings.HasPrefix(srcVal, "data:") ||
+				strings.HasPrefix(srcVal, "<?") || strings.HasPrefix(srcVal, "{|") ||
+				strings.HasSuffix(srcVal, ".css") {
+				continue
+			}
+
+			// Resolve asset relative to srcDir, projectDir, publicDir, or file dir
+			assetPath1 := filepath.Join(filepath.Dir(path), srcVal)
+			assetPath2 := filepath.Join(srcDir, strings.TrimPrefix(srcVal, "/"))
+			assetPath3 := filepath.Join(projectDir, strings.TrimPrefix(srcVal, "/"))
+			assetPath4 := filepath.Join(projectDir, "public", strings.TrimPrefix(srcVal, "/"))
+			assetPath5 := filepath.Join(srcDir, "assets", strings.TrimPrefix(srcVal, "/"))
+			assetPath6 := filepath.Join(projectDir, "public", "assets", strings.TrimPrefix(srcVal, "/"))
+
+			if !projectFileExists(assetPath1) && !projectFileExists(assetPath2) && !projectFileExists(assetPath3) && !projectFileExists(assetPath4) && !projectFileExists(assetPath5) && !projectFileExists(assetPath6) {
+				lineNo := 1
+				for i, line := range lines {
+					if strings.Contains(line, srcVal) {
+						lineNo = i + 1
+						break
+					}
+				}
+				snippet := ""
+				if lineNo <= len(lines) {
+					snippet = strings.TrimSpace(lines[lineNo-1])
+				}
+				diagnostics = append(diagnostics, Diagnostic{
+					File:    relPath,
+					Line:    lineNo,
+					Column:  1,
+					Code:    "Asset Resolution Warning",
+					Message: fmt.Sprintf("Asset not found in local workspace paths: '%s'", srcVal),
+					Snippet: snippet,
+				})
+			}
+		}
+
+		// Plain .md intentionally does not execute {| |} or components.
+		if isMd {
+			return nil
+		}
+
+		// Strip fenced code blocks and frontmatter when linting .mdhx so examples don't trigger false positives
+		lintContent := content
+		if isMdhx {
+			_, mdBody := parseFrontmatter(content)
+			var filtered []string
+			inFence := false
+			fenceMarker := ""
+			for _, l := range strings.Split(mdBody, "\n") {
+				if fm := mdFenceOpenRegex.FindStringSubmatch(l); fm != nil {
+					if !inFence {
+						inFence = true
+						fenceMarker = fm[1]
+					} else if strings.HasPrefix(strings.TrimSpace(l), fenceMarker) && strings.TrimSpace(fm[2]) == "" {
+						inFence = false
+						fenceMarker = ""
+					}
+					filtered = append(filtered, "")
+					continue
+				}
+				if inFence {
+					filtered = append(filtered, "")
+					continue
+				}
+				// Blank out inline code spans to avoid flagging `<code>` or `{|` inside prose examples
+				filtered = append(filtered, mdInlineCodeRegex.ReplaceAllString(l, ""))
+			}
+			lintContent = strings.Join(filtered, "\n")
+		}
+		lintLines := strings.Split(lintContent, "\n")
 
 		// 2. Check for unclosed brace-pipe expression delimiters (file-level check for multi-line blocks)
-		totalOpen := strings.Count(content, "{|")
-		totalClose := strings.Count(content, "|}")
+		totalOpen := strings.Count(lintContent, "{|")
+		totalClose := strings.Count(lintContent, "|}")
 		if totalOpen > totalClose {
 			lineNo := 1
-			for i, l := range lines {
+			for i, l := range lintLines {
 				if strings.Contains(l, "{|") {
 					lineNo = i + 1
 					break
@@ -268,19 +315,19 @@ func RunDiagnostics(srcDir string, projectDir string) []Diagnostic {
 				Column:  1,
 				Code:    "Unclosed Expression Delimiter",
 				Message: fmt.Sprintf("Unbalanced '{|' delimiters in file (%d opening vs %d closing)", totalOpen, totalClose),
-				Snippet: strings.TrimSpace(lines[lineNo-1]),
+				Snippet: strings.TrimSpace(lintLines[lineNo-1]),
 			})
 		}
 
 		// 3. Check for unimported components (Capitalized tags without @import directive)
 		importedComps := make(map[string]bool)
-		for _, m := range importRegex.FindAllStringSubmatch(content, -1) {
+		for _, m := range importRegex.FindAllStringSubmatch(lintContent, -1) {
 			if len(m) > 1 {
 				importedComps[m[1]] = true
 			}
 		}
 
-		for lineIdx, line := range lines {
+		for lineIdx, line := range lintLines {
 			lineNo := lineIdx + 1
 			opens := componentOpenRegex.FindAllStringSubmatch(line, -1)
 			for _, op := range opens {
@@ -336,19 +383,23 @@ func resolveSourceRootAndEntry(config Config, projectDir string) (srcRootDir str
 		return filepath.Dir(fullPath), fullPath
 	}
 
-	// If fullPath + ".pphx" exists (e.g., "src/demo.pphx" when srcDir is "src/demo")
-	if _, err := os.Stat(fullPath + ".pphx"); err == nil {
-		return filepath.Dir(fullPath), fullPath + ".pphx"
+	// If fullPath + ".pphx" / ".mdhx" / ".md" exists (e.g., "src/demo.pphx" when srcDir is "src/demo")
+	for _, candExt := range []string{".pphx", ".mdhx", ".md"} {
+		if _, err := os.Stat(fullPath + candExt); err == nil {
+			return filepath.Dir(fullPath), fullPath + candExt
+		}
 	}
 
-	// Check if index.pphx exists inside directory
-	indexFile := filepath.Join(fullPath, "index.pphx")
-	if _, err := os.Stat(indexFile); err == nil {
-		return fullPath, indexFile
+	// Check if index.pphx / index.mdhx / index.md exists inside directory
+	for _, idxName := range []string{"index.pphx", "index.mdhx", "index.md"} {
+		indexFile := filepath.Join(fullPath, idxName)
+		if _, err := os.Stat(indexFile); err == nil {
+			return fullPath, indexFile
+		}
 	}
 
 	// Default fallback
-	return fullPath, indexFile
+	return fullPath, filepath.Join(fullPath, "index.pphx")
 }
 
 // pruneEmptyDirs removes any empty subdirectories inside dirPath
@@ -510,7 +561,25 @@ func buildDependencyGraph(srcDir string, ignorePatterns []string) map[string]boo
 			return nil
 		}
 
-		if strings.HasSuffix(info.Name(), ".pphx") || isFrameworkSourceFile(path) {
+		if isMarkdownFile(path) {
+			contentBytes, readErr := readProjectFile(path)
+			if readErr == nil {
+				fm, _ := parseFrontmatter(string(contentBytes))
+				if layoutRef := strings.TrimSpace(frontmatterString(fm, "layout")); layoutRef != "" {
+					if layoutPath := resolveLayoutPath(layoutRef, filepath.Dir(path), srcDir); layoutPath != "" {
+						cleanLayout := filepath.Clean(layoutPath)
+						cleanLayoutSlash := strings.ReplaceAll(cleanLayout, "\\", "/")
+						if !importedAsComponent[cleanLayout] {
+							importedAsComponent[cleanLayout] = true
+							importedAsComponent[cleanLayoutSlash] = true
+							scanFileDependencies(cleanLayout)
+						}
+					}
+				}
+			}
+		}
+
+		if strings.HasSuffix(info.Name(), ".pphx") || isMdhxFile(path) || isFrameworkSourceFile(path) {
 			scanFileDependencies(path)
 		}
 		return nil
@@ -682,6 +751,7 @@ window.pphlx.desktop = {
 	compiledStyles := make(map[string]bool)
 	var sitemapURLs []string
 	sitemapAdded := make(map[string]bool)
+	var mdManifest []MarkdownMeta
 
 	// Walk entire src directory recursively
 	err := filepath.Walk(srcDir, func(path string, info os.FileInfo, err error) error {
@@ -726,7 +796,9 @@ window.pphlx.desktop = {
 			return nil
 		}
 
-		if strings.HasSuffix(info.Name(), ".pphx") {
+		if strings.HasSuffix(info.Name(), ".pphx") || isMarkdownFile(info.Name()) {
+			isMd := isPlainMarkdownFile(info.Name())
+			isMdhx := isMdhxFile(info.Name())
 			isDesktopPhp := targetLower == "desktop" && strings.EqualFold(strings.TrimSpace(config.Output.Desktop.Runtime), "php")
 			emitsStaticHTML := targetLower == "ssg" || targetLower == "android" || targetLower == "ios" || (targetLower == "desktop" && !isDesktopPhp)
 			ext := ".php"
@@ -740,23 +812,81 @@ window.pphlx.desktop = {
 					ext = ".html.twig"
 				}
 			}
-			phpOutPath := strings.TrimSuffix(outPath, ".pphx") + ext
+			phpOutPath := trimTemplateExt(outPath) + ext
 
 			pageContent, err := os.ReadFile(path)
 			if err != nil {
 				return err
 			}
 
-			// Check sitemap override tags
-			includeInSitemap := false
-			matches := sitemapOverrideRegex.FindStringSubmatch(string(pageContent))
-			if len(matches) > 1 {
-				includeInSitemap = strings.ToLower(matches[1]) == "true"
+			var compiledPage string
+			var css []string
+			var js []string
+			var mdRes *MarkdownResult
+
+			if isMd || isMdhx {
+				mdRes, err = CompileMarkdownPage(string(pageContent), filepath.Dir(path), srcDir, isMdhx)
+				if err != nil {
+					return fmt.Errorf("error compiling %s: %v", info.Name(), err)
+				}
+				compiledPage = mdRes.HTML
+				css = mdRes.CSS
+				js = mdRes.JS
+
+				// Record metadata for content-manifest.json
+				relSlugPath, _ := filepath.Rel(srcDir, path)
+				cleanSlug := strings.ReplaceAll(relSlugPath, "\\", "/")
+				cleanSlug = trimTemplateExt(cleanSlug)
+				if cleanSlug == "index" {
+					cleanSlug = ""
+				} else if strings.HasSuffix(cleanSlug, "/index") {
+					cleanSlug = strings.TrimSuffix(cleanSlug, "/index")
+				}
+				pageURL := "/"
+				if cleanSlug != "" {
+					pageURL = "/" + cleanSlug + ext
+				}
+				mdManifest = append(mdManifest, MarkdownMeta{
+					Slug:        cleanSlug,
+					URL:         pageURL,
+					Source:      strings.ReplaceAll(relSlugPath, "\\", "/"),
+					Format:      mdRes.Format,
+					Title:       frontmatterString(mdRes.Frontmatter, "title"),
+					Description: frontmatterString(mdRes.Frontmatter, "description"),
+					Frontmatter: mdRes.Frontmatter,
+					Headings:    mdRes.Headings,
+					Excerpt:     mdRes.Excerpt,
+				})
 			} else {
-				// Fallback to default
-				defaultMode := strings.ToLower(config.Default)
-				if defaultMode == "" || defaultMode == "public" {
-					includeInSitemap = true
+				compiledPage, css, js, err = compilePage(string(pageContent), filepath.Dir(path), srcDir)
+				if err != nil {
+					return fmt.Errorf("error compiling %s: %v", info.Name(), err)
+				}
+			}
+
+			// Check sitemap override tags (frontmatter sitemap/draft takes precedence for .md/.mdhx)
+			includeInSitemap := false
+			if mdRes != nil && mdRes.Frontmatter != nil {
+				if _, hasSitemap := mdRes.Frontmatter["sitemap"]; hasSitemap {
+					includeInSitemap = frontmatterBool(mdRes.Frontmatter, "sitemap", true)
+				} else if frontmatterBool(mdRes.Frontmatter, "draft", false) {
+					includeInSitemap = false
+				} else {
+					defaultMode := strings.ToLower(config.Default)
+					if defaultMode == "" || defaultMode == "public" {
+						includeInSitemap = true
+					}
+				}
+			} else {
+				matches := sitemapOverrideRegex.FindStringSubmatch(string(pageContent))
+				if len(matches) > 1 {
+					includeInSitemap = strings.ToLower(matches[1]) == "true"
+				} else {
+					// Fallback to default
+					defaultMode := strings.ToLower(config.Default)
+					if defaultMode == "" || defaultMode == "public" {
+						includeInSitemap = true
+					}
 				}
 			}
 
@@ -764,7 +894,7 @@ window.pphlx.desktop = {
 				rel, err := filepath.Rel(srcDir, path)
 				if err == nil {
 					cleanPath := strings.ReplaceAll(rel, "\\", "/")
-					cleanPath = strings.TrimSuffix(cleanPath, ".pphx")
+					cleanPath = trimTemplateExt(cleanPath)
 					if cleanPath == "index" {
 						cleanPath = ""
 					} else if strings.HasSuffix(cleanPath, "/index") {
@@ -777,11 +907,6 @@ window.pphlx.desktop = {
 						sitemapURLs = append(sitemapURLs, cleanPath)
 					}
 				}
-			}
-
-			compiledPage, css, js, err := compilePage(string(pageContent), filepath.Dir(path), srcDir)
-			if err != nil {
-				return fmt.Errorf("error compiling %s: %v", info.Name(), err)
 			}
 
 			// Append styling/scripts to global bundles if unique
@@ -870,7 +995,7 @@ window.pphlx.desktop = {
 			}
 
 			pageBytes := []byte(strings.TrimLeft(compiledPage, " \t\r\n"))
-			if emitsStaticHTML && strings.Contains(string(pageBytes), "<?php") {
+			if emitsStaticHTML && !isMd && strings.Contains(string(pageBytes), "<?php") {
 				// Evaluate PHP to static HTML only when dynamic PHP blocks are actually present
 				tempFile := phpOutPath + ".tmp.php"
 				err = os.WriteFile(tempFile, pageBytes, 0644)
@@ -1120,6 +1245,16 @@ self.addEventListener('fetch', (event) => {
 		os.WriteFile(filepath.Join(partytownDir, "partytown.js"), []byte(partytownJS), 0644)
 		os.WriteFile(filepath.Join(partytownDir, "partytown-sw.js"), []byte(partytownSW), 0644)
 		fmt.Println("Generated native Partytown scripts in ~partytown/")
+	}
+
+	// Emit content-manifest.json natively if any .md or .mdhx pages were compiled
+	if len(mdManifest) > 0 {
+		sortMarkdownManifest(mdManifest)
+		if manifestBytes, err := json.MarshalIndent(mdManifest, "", "  "); err == nil {
+			manifestPath := filepath.Join(outDir, "content-manifest.json")
+			_ = os.WriteFile(manifestPath, manifestBytes, 0644)
+			fmt.Printf("Generated content-manifest.json (%d markdown pages).\n", len(mdManifest))
+		}
 	}
 
 	// Generate Sitemap natively if enabled in configuration
@@ -2654,6 +2789,23 @@ func startDevServerAndWatcher(config Config, projectDir string, mode string) {
 
 				cleanReq := filepath.ToSlash(reqPath)
 
+				// 3b. Virtual live content-manifest.json endpoint for .md / .mdhx sites in dev mode
+				if cleanReq == "/content-manifest.json" {
+					category = "virtual"
+					devTargetLower := strings.ToLower(config.Output.Target)
+					devIsDesktopPhp := devTargetLower == "desktop" && strings.EqualFold(strings.TrimSpace(config.Output.Desktop.Runtime), "php")
+					devExt := ".php"
+					if devTargetLower == "ssg" || devTargetLower == "android" || devTargetLower == "ios" || (devTargetLower == "desktop" && !devIsDesktopPhp) {
+						devExt = ".html"
+					}
+					items := buildMarkdownManifest(srcRootDir, devExt, ignorePatterns)
+					manifestBytes, _ := json.MarshalIndent(items, "", "  ")
+					rl.Header().Set("Content-Type", "application/json; charset=utf-8")
+					rl.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+					rl.Write(manifestBytes)
+					return
+				}
+
 				// 3. Virtual global CSS & JS bundle endpoints
 				if cleanReq == devCssPath || cleanReq == "/css/styles.css" || reqPath == "/css/styles.css" || reqPath == "\\css\\styles.css" {
 					category = "virtual"
@@ -2754,10 +2906,25 @@ func startDevServerAndWatcher(config Config, projectDir string, mode string) {
 					if _, err := os.Stat(candidatePphx); err == nil {
 						targetPphxFile = candidatePphx
 					} else {
-						candidateIndex := filepath.Join(srcRootDir, reqPath, "index.pphx")
-						if _, err := os.Stat(candidateIndex); err == nil {
-							targetPphxFile = candidateIndex
+						rawNoExt := strings.TrimSuffix(candidatePphx, ".pphx")
+						rawNoExt = strings.TrimSuffix(rawNoExt, ".html")
+						rawNoExt = strings.TrimSuffix(rawNoExt, ".php")
+						found := false
+						for _, alt := range []string{
+							rawNoExt + ".pphx",
+							rawNoExt + ".mdhx",
+							rawNoExt + ".md",
+							filepath.Join(srcRootDir, reqPath, "index.pphx"),
+							filepath.Join(srcRootDir, reqPath, "index.mdhx"),
+							filepath.Join(srcRootDir, reqPath, "index.md"),
+						} {
+							if fi, statErr := os.Stat(alt); statErr == nil && !fi.IsDir() {
+								targetPphxFile = alt
+								found = true
+								break
+							}
 						}
+						_ = found
 					}
 				}
 
@@ -2768,11 +2935,26 @@ func startDevServerAndWatcher(config Config, projectDir string, mode string) {
 					return
 				}
 
-				compiledPage, css, js, err := compilePage(string(pageContent), filepath.Dir(targetPphxFile), srcRootDir)
-				if err != nil {
-					rl.WriteHeader(http.StatusInternalServerError)
-					rl.Write([]byte(fmt.Sprintf("PPHLX Dev Compile Error: %v", err)))
-					return
+				var compiledPage string
+				var css []string
+				var js []string
+				if isMarkdownFile(targetPphxFile) {
+					mdRes, mdErr := CompileMarkdownPage(string(pageContent), filepath.Dir(targetPphxFile), srcRootDir, isMdhxFile(targetPphxFile))
+					if mdErr != nil {
+						rl.WriteHeader(http.StatusInternalServerError)
+						rl.Write([]byte(fmt.Sprintf("PPHLX Dev Compile Error: %v", mdErr)))
+						return
+					}
+					compiledPage = mdRes.HTML
+					css = mdRes.CSS
+					js = mdRes.JS
+				} else {
+					compiledPage, css, js, err = compilePage(string(pageContent), filepath.Dir(targetPphxFile), srcRootDir)
+					if err != nil {
+						rl.WriteHeader(http.StatusInternalServerError)
+						rl.Write([]byte(fmt.Sprintf("PPHLX Dev Compile Error: %v", err)))
+						return
+					}
 				}
 
 				devCacheMutex.Lock()
@@ -2824,9 +3006,9 @@ func startDevServerAndWatcher(config Config, projectDir string, mode string) {
 
 				finalHtml := strings.TrimLeft(compiledPage, " \t\r\n")
 
-				// Optional PHP CLI stream evaluation in RAM if PHP code blocks exist
+				// Optional PHP CLI stream evaluation in RAM if PHP code blocks exist (never for plain .md)
 				_, phpErr := exec.LookPath("php")
-				if phpErr == nil && (strings.Contains(finalHtml, "<?php") || strings.Contains(finalHtml, "{|")) {
+				if phpErr == nil && !isPlainMarkdownFile(targetPphxFile) && (strings.Contains(finalHtml, "<?php") || strings.Contains(finalHtml, "{|")) {
 					cmd := exec.Command("php", "-r", "eval('?>'.file_get_contents('php://stdin'));")
 					cmd.Stdin = strings.NewReader(finalHtml)
 					outBytes, cmdErr := cmd.CombinedOutput()

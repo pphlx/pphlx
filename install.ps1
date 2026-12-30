@@ -36,7 +36,7 @@ if ($Tag -eq "latest") {
     }
     catch {
         # Fallback if API fails/rate limited
-        $Tag = "v2.0.0"
+        $Tag = "v2.0.1"
     }
 }
 
