@@ -1,0 +1,1 @@
+<template><div class="beacon-steps">{{slot}}</div></template>

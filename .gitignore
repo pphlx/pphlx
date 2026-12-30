@@ -3,10 +3,16 @@ pphlx
 pphlx.exe
 pphlx-win.exe
 pphlx-linux
+pphlx-linux-amd64
+pphlx-linux-arm64
 pphlx-macos
+pphlx-macos-amd64
+pphlx-macos-arm64
+pphlx.wasm
 pphlx-dbg
 pphlx-dbg.exe
 pphlx-core/bin/
+bin/
 *.pph
 
 

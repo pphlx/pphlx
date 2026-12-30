@@ -1,9 +1,9 @@
 {
   "author": "PPHLX",
   "dependencies": {
-    "pphlx": "2.0.0"
+    "pphlx": "2.0.1"
   },
-  "name": "pphlx-spark",
+  "name": "spark",
   "version": "1.0.0",
   "description": "Architecture for the Modern Monolith",
   "license": "MIT",

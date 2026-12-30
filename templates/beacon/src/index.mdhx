@@ -1,0 +1,66 @@
+---
+title: Welcome to Beacon
+tagline: Congrats on setting up a new Beacon docs site! Pure Go compilation, zero Node runtime, clean .md + .mdhx authoring.
+description: Fast, zero-Node documentation template built on PPHLX .md and .mdhx.
+group: Overview
+order: 1
+layout: ./layouts/SplashLayout.pphx
+---
+@import CardGrid from './components/CardGrid.pphx'
+@import Card from './components/Card.pphx'
+@import Since from './components/Since.pphx'
+@import Steps from './components/Steps.pphx'
+@import Tabs from './components/Tabs.pphx'
+@import TabItem from './components/TabItem.pphx'
+@import ReadMore from './components/ReadMore.pphx'
+
+## Next steps
+
+<CardGrid>
+<Card title="Edit this page" href="/guides/getting-started.html">
+Update `src/index.mdhx` to customize the splash hero, cards, and layout.
+</Card>
+<Card title="Pure .md Guides" href="/guides/markdown.html">
+Write safe, portable Markdown with YAML frontmatter and callout directives.
+</Card>
+<Card title="Interactive .mdhx" href="/guides/components.html">
+Combine Markdown prose with `.pphx` components, UI islands, and PHP tags.
+</Card>
+<Card title="Instant Search" href="/reference/configuration.html">
+Zero-server search (`Ctrl+K`) powered by `content-manifest.json`.
+</Card>
+</CardGrid>
+
+## Quick start <Since v="v2.0" />
+
+<Steps>
+1. Scaffold a Beacon site with `npm create pphlx@latest`.
+2. Write guides in **`.md`** and component-rich pages in **`.mdhx`**.
+3. Run `pphlx build` to emit static HTML, `content-manifest.json`, and `sitemap.xml` in milliseconds.
+</Steps>
+
+## Package managers
+
+<Tabs>
+<TabItem label="npm">
+```bash
+npm create pphlx@latest -- --template beacon
+```
+</TabItem>
+<TabItem label="pnpm">
+```bash
+pnpm create pphlx --template beacon
+```
+</TabItem>
+<TabItem label="CLI">
+```bash
+pphlx build
+```
+</TabItem>
+</Tabs>
+
+:::tip[Dual Output Mode]
+Switch `output.target` from `'ssg'` to `'php'` in `pphlx.config.mjs` to serve the exact same docs as dynamic PHP SSR.
+:::
+
+<ReadMore href="/guides/getting-started.html">Read the Getting Started guide</ReadMore>

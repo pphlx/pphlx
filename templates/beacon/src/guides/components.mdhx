@@ -1,0 +1,64 @@
+---
+title: Using Components (.mdhx)
+description: Combine Markdown prose with PPHLX components, tabs, steps, and code blocks.
+group: Guides
+order: 3
+layout: ../layouts/DocsLayout.pphx
+---
+@import Since from '../components/Since.pphx'
+@import Steps from '../components/Steps.pphx'
+@import Tabs from '../components/Tabs.pphx'
+@import TabItem from '../components/TabItem.pphx'
+@import CardGrid from '../components/CardGrid.pphx'
+@import Card from '../components/Card.pphx'
+
+# Using Components <Since v="v2.0" />
+
+When a documentation page needs reusable `.pphx` components, UI islands, or PHP expressions, use the **`.mdhx`** extension.
+
+## Example: literal PPHLX code stays untouched
+
+Code blocks inside `.mdhx` are protected from compilation, so you can safely document PPHLX syntax itself:
+
+```mdhx title="example.mdhx"
+@import Since from '../components/Since.pphx'
+
+# Release Notes <Since v="v2.0" />
+
+{| $name = "Beacon"; |}
+Hello from {|= $name |}!
+```
+
+## Steps component
+
+<Steps>
+1. Create a `.mdhx` file anywhere inside `src/`.
+2. Add `@import` statements immediately below the YAML frontmatter.
+3. Use PascalCase tags like `<Steps>`, `<Tabs>`, or `<Since />` right inside your Markdown.
+</Steps>
+
+## Tabs component
+
+<Tabs>
+<TabItem label="Linux / macOS">
+```bash
+curl -fsSL https://pphlx.org/install.sh | sh
+```
+</TabItem>
+<TabItem label="Windows">
+```powershell
+irm https://pphlx.org/install.ps1 | iex
+```
+</TabItem>
+</Tabs>
+
+## Cards
+
+<CardGrid>
+<Card title="Configuration" href="/reference/configuration.html">
+Explore `pphlx.config.mjs` options for Beacon sites.
+</Card>
+<Card title="Frontmatter" href="/reference/frontmatter.html">
+See every YAML field used by Beacon's sidebar, TOC, and sitemap.
+</Card>
+</CardGrid>

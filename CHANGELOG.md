@@ -5,6 +5,32 @@ All notable changes to the **PPHLX Compiler Core** will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1] - 2026-12-30
+
+### Added
+- **Native `.md` and `.mdhx` Markdown Compilation Engine (`markdown.go`)**:
+  - 100% pure-Go, zero-dependency Markdown compiler supporting YAML frontmatter (`---`), deduplicated heading slug `id`s and `headings[]` TOC extraction, fenced code blocks with `title="..."` and `{1,3-4}` line highlights, container directives (`:::note`, `:::tip`, `:::caution`, `:::warning`, `:::danger`, `:::info`, custom `:::kind[Title]`), blockquotes, nested ordered/unordered and GFM task lists, aligned pipe tables, horizontal rules, inline code, links, images, autolinks, emphasis, and strikethrough.
+  - **Safe plain `.md` mode**: no `@import`, no component expansion, and strict PHP tag escaping (`<?` / `?>` rendered as literals).
+  - **Extended `.mdhx` mode**: supports `@import`, PascalCase `.pphx`/island components (with recursive Markdown parsing inside block slots), `{| ... |}` / `{|= ... |}` PHP expressions, and `<style>`/`<script>` extraction while stashing code fences and inline code until after template compilation.
+  - **Frontmatter `layout:` wrapping**: compiles layout `.pphx` files first with a sentinel slot, interpolates frontmatter variables (preserving `{{PPHLX_CSS}}` / `{{PPHLX_JS}}`), and inserts the rendered body verbatim.
+  - **Manifest & Sitemap integration**: emits `content-manifest.json` during `pphlx build` (with URLs matching disk `.html`/`.php` output), excludes `draft: true` pages from `sitemap.xml`, and serves live in-memory `/content-manifest.json` during `pphlx dev`.
+  - **Index resolution & diagnostics**: `resolveSourceRootAndEntry` supports `index.mdhx` / `index.md`, `buildDependencyGraph` tracks `.mdhx` `@import` and frontmatter `layout:` dependencies, and `RunDiagnostics` checks local asset paths on `.md`/`.mdhx` plus `{|` balance and unimported components on `.mdhx`.
+- **Beacon Official Documentation Template (`templates/beacon`)**:
+  - Registered `beacon` (`category: "docs"`) in `templates/template.json` alongside `minimal` and `spark`.
+  - Includes `SplashLayout.pphx` and 3-column `DocsLayout.pphx` (collapsible sidebar groups, active pill, right-hand TOC, Prev/Next cards, `Ctrl+K`/`/` instant search, light/dark toggle), 7 reusable components (`CardGrid`, `Card`, `Steps`, `Tabs`, `TabItem`, `Since`, `ReadMore`), transparent geometric SVG logo and hero illustration, and 6 starter `.md`/`.mdhx` pages.
+
+### Changed
+- Standardized template `package.json` names across `beacon`, `minimal`, and `spark` by removing the `pphlx-` prefix, and bumped template `"pphlx"` dependencies to `2.0.1`.
+- Updated `pphlx.wxs` MSI version to `2.0.1` and installer fallback tags (`install.ps1`, `install.sh`) to `v2.0.1`.
+
+### Fixed
+- Escaped closing `?>` tags in plain `.md` output to prevent accidental PHP evaluation.
+- Stashed fenced code blocks and inline code during `.mdhx` compilation so literal `{| ... |}` examples never execute as PHP, while keeping heading slugs and excerpts clean.
+- Updated `splitTableRow` to honor escaped `\|` pipes and backtick spans inside Markdown tables.
+- Aligned `content-manifest.json` page URLs with emitted `.html`/`.php` extensions and stripped extensions during dev route lookup so links behave identically across `dev`, `preview`, and static hosting.
+
+---
+
 ## [2.0.0] - 2026-12-23
 
 ### Added

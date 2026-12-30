@@ -12,5 +12,12 @@
     "title": "Spark Monolith Template",
     "description": "A beautifully designed, high-performance monolith template for full-stack PPHLX applications",
     "path": "templates/spark"
+  },
+  {
+    "name": "beacon",
+    "category": "docs",
+    "title": "Beacon Documentation Template",
+    "description": "A fast, zero-Node documentation template powered by PPHLX .md and .mdhx",
+    "path": "templates/beacon"
   }
 ]

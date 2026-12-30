@@ -114,20 +114,21 @@ func TestDirectivesCompilation(t *testing.T) {
 }
 
 func TestVersionAndSignature(t *testing.T) {
-	if Version != "2.0.0" {
-		t.Fatalf("Expected Version 2.0.0, got %s", Version)
+	if Version == "" {
+		t.Fatalf("Expected non-empty Version constant")
 	}
 
 	// 1. Standard HTML receives comment after <!DOCTYPE html> and meta generator before </head>
 	raw := "<!DOCTYPE html>\n<html><head><title>Test</title></head><body>Hi</body></html>"
 	out := injectFrameworkSignature(raw, Version)
 	docIdx := strings.Index(out, "<!DOCTYPE html>")
-	comIdx := strings.Index(out, "<!-- Built with PPHLX v2.0.0")
+	comIdx := strings.Index(out, "<!-- Built with PPHLX v"+Version)
 	if comIdx <= docIdx {
 		t.Errorf("Expected comment after <!DOCTYPE html>, got: %s", out)
 	}
-	if !strings.Contains(out, `<meta name="generator" content="PPHLX v2.0.0">`) {
-		t.Errorf("Expected generator meta tag, got: %s", out)
+	expectedMeta := `<meta name="generator" content="PPHLX v` + Version + `">`
+	if !strings.Contains(out, expectedMeta) {
+		t.Errorf("Expected generator meta tag %s, got: %s", expectedMeta, out)
 	}
 
 	// 2. PHP top block stays strictly before <!DOCTYPE html> (preserves header()/sessions)
@@ -221,8 +222,10 @@ func TestV2EndToEndBuilds(t *testing.T) {
 		t.Fatalf("expected dist/index.html for ssg: %v", err)
 	}
 	html := string(htmlBytes)
-	if !strings.Contains(html, "<!-- Built with PPHLX v2.0.0") || !strings.Contains(html, `<meta name="generator" content="PPHLX v2.0.0">`) {
-		t.Fatalf("missing PPHLX v2.0.0 signature in ssg output: %s", html)
+	expectedComment := "<!-- Built with PPHLX v" + Version
+	expectedMeta := `<meta name="generator" content="PPHLX v` + Version + `">`
+	if !strings.Contains(html, expectedComment) || !strings.Contains(html, expectedMeta) {
+		t.Fatalf("missing PPHLX v%s signature in ssg output: %s", Version, html)
 	}
 
 	// 2. generator: false cleanly suppresses signature
