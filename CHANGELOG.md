@@ -5,6 +5,17 @@ All notable changes to the **PPHLX Compiler Core** will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.2] - 2027-01-02
+
+### Fixed
+- **Dev Server `public/index.php` Front-Controller Fallback (`pphlx dev`)**:
+  - Added a shared `runPhpCgi` helper in `startDevServerAndWatcher` that routes unmatched clean URLs and root `/` (when no `.pphx`/`.mdhx`/`.md` entry template exists) to `public/index.php` via `php-cgi`, acting like Apache `RewriteRule` / Nginx `try_files $uri /index.php?$query_string`.
+  - Standardized `DOCUMENT_ROOT=<project>/public` and `SCRIPT_NAME=/index.php` for both direct `/index.php` requests and clean-URL fallbacks while preserving `DOCUMENT_ROOT=<projectDir>` for standalone physical `.php` scripts (e.g. `src/api/*.php`).
+  - Switched the root-route check from backslash-sensitive `reqPath` to normalized `cleanReq` so `/index.php` and `/index.html` match reliably on Windows.
+  - Set `Content-Type: text/plain; charset=utf-8` before `WriteHeader(500)` on `php-cgi` discovery errors so the header is no longer silently dropped.
+
+---
+
 ## [2.0.1] - 2026-12-30
 
 ### Added

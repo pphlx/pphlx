@@ -18,6 +18,6 @@
     "check": "pphlx check"
   },
   "dependencies": {
-    "pphlx": "2.0.1"
+    "pphlx": "2.0.2"
   }
 }

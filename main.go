@@ -27,7 +27,7 @@ import (
 )
 
 // Single source of truth for PPHLX compiler version
-const Version = "2.0.1"
+const Version = "2.0.2"
 
 // DesktopConfig holds optional native desktop WebView settings
 type DesktopConfig struct {
@@ -2716,20 +2716,28 @@ func startDevServerAndWatcher(config Config, projectDir string, mode string) {
 					}
 				}
 
-				if targetPhpFile != "" {
+				// Helper: execute a PHP script or front controller via php-cgi on the same dev port.
+				runPhpCgi := func(targetFile string, frontController bool) {
 					category = "api"
 					phpCgiPath, err := findPhpCgi()
 					if err != nil {
-						rl.WriteHeader(http.StatusInternalServerError)
 						rl.Header().Set("Content-Type", "text/plain; charset=utf-8")
+						rl.WriteHeader(http.StatusInternalServerError)
 						rl.Write([]byte(fmt.Sprintf("PPHLX PHP Execution Error: %v\nPlease install php-cgi or add it to PATH.", err)))
 						return
 					}
 
+					docRoot := projectDir
+					if frontController {
+						docRoot = filepath.Join(projectDir, "public")
+					}
 					cgiEnv := []string{
 						"REDIRECT_STATUS=200",
-						"SCRIPT_FILENAME=" + targetPhpFile,
-						"DOCUMENT_ROOT=" + projectDir,
+						"SCRIPT_FILENAME=" + targetFile,
+						"DOCUMENT_ROOT=" + docRoot,
+					}
+					if frontController {
+						cgiEnv = append(cgiEnv, "SCRIPT_NAME=/index.php")
 					}
 					dotEnvs := loadDotEnvFile(filepath.Join(projectDir, ".env"))
 					cgiEnv = append(cgiEnv, dotEnvs...)
@@ -2751,6 +2759,11 @@ func startDevServerAndWatcher(config Config, projectDir string, mode string) {
 						},
 					}
 					cgiHandler.ServeHTTP(rl, r)
+				}
+
+				if targetPhpFile != "" {
+					isFrontController := filepath.Clean(targetPhpFile) == filepath.Clean(filepath.Join(projectDir, "public", "index.php"))
+					runPhpCgi(targetPhpFile, isFrontController)
 					return
 				}
 
@@ -2843,7 +2856,7 @@ func startDevServerAndWatcher(config Config, projectDir string, mode string) {
 				// 4. Dev Server Direct Request Protection:
 				// Return a clean 404 Developer Safeguard Page if a browser directly requests an absorbed component module or framework source file
 				targetPphxFile := entryFile
-				if reqPath != "/" && reqPath != "\\" && reqPath != "/index.php" && reqPath != "/index.html" {
+				if cleanReq != "/" && cleanReq != "/index.php" && cleanReq != "/index.html" {
 					candidatePphx := filepath.Join(srcRootDir, reqPath)
 					if !strings.HasSuffix(candidatePphx, ".pphx") {
 						candidatePphx += ".pphx"
@@ -2924,7 +2937,24 @@ func startDevServerAndWatcher(config Config, projectDir string, mode string) {
 								break
 							}
 						}
-						_ = found
+						// Front-controller fallback (Apache RewriteRule / Nginx try_files equivalent):
+						// When no matching .pphx/.mdhx/.md page exists, route clean URLs to public/index.php via php-cgi.
+						if !found {
+							frontController := filepath.Join(projectDir, "public", "index.php")
+							if fi, fcErr := os.Stat(frontController); fcErr == nil && !fi.IsDir() {
+								runPhpCgi(frontController, true)
+								return
+							}
+						}
+					}
+				} else {
+					// If root has no entry .pphx/.mdhx/.md template, delegate "/" to public/index.php front controller.
+					if _, err := os.Stat(entryFile); err != nil {
+						frontController := filepath.Join(projectDir, "public", "index.php")
+						if fi, fcErr := os.Stat(frontController); fcErr == nil && !fi.IsDir() {
+							runPhpCgi(frontController, true)
+							return
+						}
 					}
 				}
 
